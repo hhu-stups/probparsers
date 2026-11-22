@@ -21,6 +21,7 @@ import de.be4.classicalb.core.parser.exceptions.CheckException;
 import de.be4.classicalb.core.parser.grammars.RulesGrammar;
 import de.be4.classicalb.core.parser.node.*;
 import de.be4.classicalb.core.parser.util.Utils;
+import de.hhu.stups.sablecc.patch.PositionedNode;
 
 import static de.be4.classicalb.core.parser.util.ASTBuilder.createIdentifier;
 
@@ -44,6 +45,8 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	private final KnownIdentifier knownIdentifier = new KnownIdentifier();
 	private final LocalIdentifierScope identifierScope = new LocalIdentifierScope();
 	private final Set<String> definitions = new HashSet<>();
+	private final Map<String, Set<String>> definitionReads = new HashMap<>();
+	private Set<String> currentDefinitionReads;
 	private final Map<String, Set<Node>> readIdentifier = new HashMap<>();
 	private final List<MachineReference> machineReferences;
 
@@ -141,6 +144,10 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 
 	public Set<String> getDefinitionNames() {
 		return this.definitions;
+	}
+
+	public Map<String, Set<String>> getDefinitionReads() {
+		return this.definitionReads;
 	}
 
 	@Override
@@ -598,7 +605,36 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 			if (currentOperation != null) {
 				currentOperation.addReadVariable(node);
 			}
+			if (currentDefinitionReads != null) {
+				currentDefinitionReads.add(name);
+			}
 			addReadIdentifier(node);
+		}
+	}
+
+	// calls of definitions of this machine (definitions of referenced machines are parsed as identifiers);
+	// the variables used by the definition are resolved in RulesProject
+	@Override
+	public void inADefinitionExpression(ADefinitionExpression node) {
+		addDefinitionCall(node.getDefLiteral().getText(), node);
+	}
+
+	@Override
+	public void inADefinitionPredicate(ADefinitionPredicate node) {
+		addDefinitionCall(node.getDefLiteral().getText(), node);
+	}
+
+	@Override
+	public void inADefinitionSubstitution(ADefinitionSubstitution node) {
+		addDefinitionCall(node.getDefLiteral().getText(), node);
+	}
+
+	private void addDefinitionCall(String name, PositionedNode node) {
+		if (currentOperation != null) {
+			currentOperation.addReadVariable(createIdentifier(name, node));
+		}
+		if (currentDefinitionReads != null) {
+			currentDefinitionReads.add(name);
 		}
 	}
 
@@ -855,7 +891,7 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	@Override
 	public void caseAPredicateDefinitionDefinition(APredicateDefinitionDefinition node) {
 		this.definitions.add(node.getName().getText());
-		visitInScope(node.getParameters(), node.getRhs());
+		visitDefinitionBody(node.getName().getText(), node.getParameters(), node.getRhs());
 	}
 
 	@Override
@@ -874,7 +910,13 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 			errorList.add(new CheckException("The GOAL definition must be a predicate.", node));
 			return;
 		}
+		visitDefinitionBody(name, parameters, rhs);
+	}
+
+	private void visitDefinitionBody(String name, List<PExpression> parameters, Node rhs) {
+		currentDefinitionReads = definitionReads.computeIfAbsent(name, k -> new HashSet<>());
 		visitInScope(parameters, rhs);
+		currentDefinitionReads = null;
 	}
 
 	private void visitInScope(List<PExpression> identifiers, Node... children) {

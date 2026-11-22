@@ -343,6 +343,14 @@ public class RulesProject {
 	}
 
 	private void findImplicitDependenciesToComputations() {
+		// the definitions of all machines
+		final Map<String, Set<String>> definitionReads = new HashMap<>();
+		for (IModel model : bModels) {
+			final RulesMachineChecker checker = ((RulesParseUnit) model).getRulesMachineChecker();
+			if (checker != null) {
+				checker.getDefinitionReads().forEach(definitionReads::putIfAbsent);
+			}
+		}
 		Map<String, ComputationOperation> variableToComputation = new HashMap<>();
 		for (AbstractOperation operation : allOperations.values()) {
 			if (operation instanceof ComputationOperation && !operation.replacesOperation()) {
@@ -354,7 +362,9 @@ public class RulesProject {
 		}
 
 		for (AbstractOperation operation : allOperations.values()) {
-			final Set<String> readVariables = operation.getReadVariables();
+			final Set<String> directlyReadVariables = operation.getReadVariables();
+			final Set<String> readVariables = new HashSet<>();
+			directlyReadVariables.forEach(id -> addIdentifierAndDefinitionReads(id, definitionReads, readVariables));
 			readVariables.retainAll(variableToComputation.keySet());
 
 			Set<String> variablesInScope = new HashSet<>();
@@ -380,7 +390,7 @@ public class RulesProject {
 				for (String varName : sortedReadVariables) {
 					ComputationOperation computationOperation = variableToComputation.get(varName);
 					inferredDependenciesToComputations.add(computationOperation);
-					if (!machineReferences.contains(computationOperation.getMachineName())) {
+					if (directlyReadVariables.contains(varName) && !machineReferences.contains(computationOperation.getMachineName())) {
 						this.bExceptionList.add(new BException(operation.getFileName(),
 								new CheckException(
 										"Missing reference to RULES_MACHINE '" + computationOperation.getMachineName()
@@ -394,6 +404,14 @@ public class RulesProject {
 			}
 		}
 
+	}
+
+	// adds the identifier and, if it is a definition, all identifiers used (transitively) by the definition
+	private static void addIdentifierAndDefinitionReads(String identifier, Map<String, Set<String>> definitionReads, Set<String> result) {
+		if (result.add(identifier)) {
+			definitionReads.getOrDefault(identifier, Collections.emptySet())
+					.forEach(used -> addIdentifierAndDefinitionReads(used, definitionReads, result));
+		}
 	}
 
 	private void checkIdentifiers() {

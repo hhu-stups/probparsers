@@ -1,0 +1,5 @@
+RULES_MACHINE DefinitionDefs
+REFERENCES DefinitionComp
+DEFINITIONS
+  V_SIZE == card(v)
+END
