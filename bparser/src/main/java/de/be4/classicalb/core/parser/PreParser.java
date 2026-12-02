@@ -199,15 +199,18 @@ public class PreParser {
 			// Note, that the fileName could be a relative path, e.g.
 			// ./foo/bar/defs.def or an absolute path
 			try {
-				if (definitionFileIncludeStack.contains(fileName)) {
-					throw new PreParseException(fileNameString, "Cyclic references in definition files: " + String.join(" -> ", definitionFileIncludeStack));
-				}
-
 				// Resolve the file before consulting the cache: the same relative name can refer to different files,
 				// so the cache must be keyed by the resolved file
 				final File directory = machineFile == null ? null : machineFile.getParentFile();
 				final File file = contentProvider.getFile(directory, fileName); // will also look in stdlib
 				final String cacheKey = definitionFileKey(file, fileName);
+
+				final int cycleStart = definitionFileIncludeStack.indexOf(cacheKey);
+				if (cycleStart >= 0) {
+					final List<String> cycle = new ArrayList<>(definitionFileIncludeStack.subList(cycleStart, definitionFileIncludeStack.size()));
+					cycle.add(cacheKey);
+					throw new PreParseException(fileNameString, "Cyclic references in definition files: " + String.join(" -> ", cycle));
+				}
 
 				IDefinitions definitions;
 				if (cache != null && cache.getDefinitions(cacheKey) != null) {
@@ -217,7 +220,7 @@ public class PreParser {
 					final BParser parser = new BParser(fileName, parseOptions);
 					parser.setContentProvider(contentProvider);
 					parser.getDefinitionFileIncludeStack().addAll(definitionFileIncludeStack);
-					parser.getDefinitionFileIncludeStack().add(fileName);
+					parser.getDefinitionFileIncludeStack().add(cacheKey);
 					parser.setDefinitions(new Definitions(file));
 					parser.parseMachine(content, file);
 					definitions = parser.getDefinitions();

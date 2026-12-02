@@ -1,5 +1,7 @@
 package de.be4.classicalb.core.parser.definitions;
 
+import de.be4.classicalb.core.parser.exceptions.PreParseException;
+
 import org.junit.Test;
 
 import util.Helpers;
@@ -25,5 +27,20 @@ public class DefinitionFileIdentityTest {
 		assertTrue(result, result.contains("'A_BASE',[],integer(none,1))"));
 		assertTrue(result, result.contains("'B_LIMIT',[],integer(none,10))"));
 		assertFalse("B_LIMIT must be a definition call, not an identifier: " + result, result.contains("identifier(none,'B_LIMIT')"));
+	}
+
+	@Test
+	public void testSameFileNameInSubdirectoryIsNotACycle() throws Exception {
+		// defs.def -> sub/x.def -> "defs.def", which is sub/defs.def and not the including defs.def.
+		String result = Helpers.parseFile(PATH + "sameNameNotACycle/Main.mch");
+		assertTrue(result, result.contains("'SUBDEF',[],integer(none,3))"));
+	}
+
+	@Test
+	public void testCycleMessageNamesTheCycle() {
+		final PreParseException e = Helpers.assertThrowsCompound(PreParseException.class,
+			() -> Helpers.parseFile(PATH + "cycle/MachineIncludingCyclicDefinitionFiles.mch"));
+		assertTrue(e.getMessage(), e.getMessage().contains("Cyclic references in definition files"));
+		assertTrue(e.getMessage(), e.getMessage().contains(" -> "));
 	}
 }

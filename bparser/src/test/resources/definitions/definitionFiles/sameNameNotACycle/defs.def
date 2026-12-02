@@ -1,0 +1,3 @@
+DEFINITIONS
+  "sub/x.def";
+  TOP == 1
