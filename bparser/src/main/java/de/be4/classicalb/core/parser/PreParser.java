@@ -203,13 +203,17 @@ public class PreParser {
 					throw new PreParseException(fileNameString, "Cyclic references in definition files: " + String.join(" -> ", definitionFileIncludeStack));
 				}
 
+				// Resolve the file before consulting the cache: the same relative name can refer to different files,
+				// so the cache must be keyed by the resolved file
+				final File directory = machineFile == null ? null : machineFile.getParentFile();
+				final File file = contentProvider.getFile(directory, fileName); // will also look in stdlib
+				final String cacheKey = definitionFileKey(file, fileName);
+
 				IDefinitions definitions;
-				if (cache != null && cache.getDefinitions(fileName) != null) {
-					definitions = cache.getDefinitions(fileName);
+				if (cache != null && cache.getDefinitions(cacheKey) != null) {
+					definitions = cache.getDefinitions(cacheKey);
 				} else {
-					File directory = machineFile == null ? null : machineFile.getParentFile();
 					final String content = contentProvider.getFileContent(directory, fileName);
-					final File file = contentProvider.getFile(directory, fileName); // will also look in stdlib
 					final BParser parser = new BParser(fileName, parseOptions);
 					parser.setContentProvider(contentProvider);
 					parser.getDefinitionFileIncludeStack().addAll(definitionFileIncludeStack);
@@ -218,7 +222,7 @@ public class PreParser {
 					parser.parseMachine(content, file);
 					definitions = parser.getDefinitions();
 					if (cache != null) {
-						cache.storeDefinition(fileName, definitions);
+						cache.storeDefinition(cacheKey, definitions);
 					}
 				}
 				defFileDefinitions.addDefinitions(definitions);
@@ -237,6 +241,24 @@ public class PreParser {
 			} catch (BCompoundException e) {
 				throw e.withMissingLocations(BException.Location.locationsFromNodes(fileName, Collections.singletonList(fileNameString)));
 			}
+		}
+	}
+
+	/**
+	 * Identify a definition file independently of how its name was written
+	 *
+	 * @param file the resolved file, may be {@code null} if the content provider cannot resolve files
+	 * @param fileName the file name as written in the DEFINITIONS clause
+	 * @return the canonical path of the file, or the written name as a fallback
+	 */
+	static String definitionFileKey(File file, String fileName) {
+		if (file == null) {
+			return fileName;
+		}
+		try {
+			return file.getCanonicalPath();
+		} catch (IOException e) {
+			return file.getAbsolutePath();
 		}
 	}
 

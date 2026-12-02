@@ -1,0 +1,3 @@
+DEFINITIONS
+  "Common.def";
+  B_VAL == B_LIMIT * 2
