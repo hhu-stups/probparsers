@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.StringTokenizer;
 
 import de.be4.eventb.core.parser.BException;
+import de.be4.eventb.core.parser.EventBLexerException;
 import de.be4.eventb.core.parser.EventBParseException;
 import de.be4.eventb.core.parser.EventBParser;
 import de.be4.eventb.core.parser.node.AAction;
@@ -269,6 +270,46 @@ public class CommentTest {
 					"Unexpected message: " + e.getMessage() + " - " + e.getMessage(),
 					EventBParser.MSG_COMMENT_PLACEMENT,
 					cause.getMessage());
+		}
+	}
+
+	@Test
+	public void testCommentInsideFormulaUnknownToken() {
+		try {
+			new EventBParser().parse("context C\nconstants Form\naxioms\n @axm1 Form = {\n  (1), // first\n  (2) }\nend");
+			fail("Expecting exception here");
+		} catch (final BException e) {
+			final Exception cause = e.getCause();
+			assertTrue("Unexpected cause: " + cause, cause instanceof EventBLexerException);
+			final EventBLexerException ex = (EventBLexerException) cause;
+			assertEquals(6, ex.getLastLine());
+			assertEquals(3, ex.getLastPos());
+			assertTrue("Unexpected message: " + ex.getMessage(),
+					ex.getMessage().contains("comment in line 5 ends the preceding formula"));
+		}
+	}
+
+	@Test
+	public void testCommentInsideFormulaParseError() {
+		try {
+			new EventBParser().parse("machine M\nvariables x\ninvariants\n @inv1 x = 1 /* c */\n  y = 2\nend");
+			fail("Expecting exception here");
+		} catch (final BException e) {
+			final Exception cause = e.getCause();
+			assertTrue("Unexpected cause: " + cause, cause instanceof EventBParseException);
+			assertTrue("Unexpected message: " + cause.getMessage(),
+					cause.getMessage().contains("comment in line 4 ends the preceding formula"));
+		}
+	}
+
+	@Test
+	public void testNoCommentHintAfterLabel() {
+		try {
+			new EventBParser().parse("machine M\nvariables x\ninvariants\n @inv1 x = 1 // c\n @inv2 x = 2\nevents\n event e (\n end\nend");
+			fail("Expecting exception here");
+		} catch (final BException e) {
+			assertTrue("Unexpected message: " + e.getMessage(),
+					!e.getMessage().contains("ends the preceding formula"));
 		}
 	}
 }

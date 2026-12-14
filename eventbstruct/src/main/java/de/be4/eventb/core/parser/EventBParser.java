@@ -79,26 +79,25 @@ public class EventBParser {
 	}
 
 	public Start parse(final Reader reader, final boolean debugOutput) throws BException {
+		/*
+		 * Main parser
+		 */
+		final EventBLexer lexer = new EventBLexer(new PushbackReader(reader, 99));
+		lexer.setDebugOutput(debugOutput);
 		try {
-			/*
-			 * Main parser
-			 */
-			final EventBLexer lexer = new EventBLexer(new PushbackReader(reader, 99));
-			lexer.setDebugOutput(debugOutput);
-
 			Parser parser = new Parser(lexer);
 			return parser.parse();
 		} catch (final LexerException | EventBParseException e) {
 			throw new BException(e);
 		} catch (final ParserException e) {
-			throw new BException(createEventBParseException(e));
+			throw new BException(createEventBParseException(e, lexer.getCommentHint()));
 		} catch (final IOException e) {
 			// shouldn't happen and if, we cannot handle it
 			throw new BException(e);
 		}
 	}
 
-	private EventBParseException createEventBParseException(final ParserException e) {
+	private EventBParseException createEventBParseException(final ParserException e, final String commentHint) {
 		final Token token = e.getToken();
 		String message = e.getMessage();
 		final boolean expectingFound = message.contains("expecting");
@@ -114,6 +113,11 @@ public class EventBParser {
 		 * Replace some token names...
 		 */
 		message = message.replaceFirst(" at", " @");
+
+		// e.g. a comment inside a multi-line formula ended the formula
+		if (!MSG_COMMENT_PLACEMENT.equals(message)) {
+			message += commentHint;
+		}
 
 		return new EventBParseException(token, message);
 	}
