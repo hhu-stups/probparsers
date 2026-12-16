@@ -278,7 +278,7 @@ public class PreParser {
 		List<String> sortedDefinitionNames = Utils.sortByTopologicalOrder(dependencies);
 		if (sortedDefinitionNames.size() < definitionNames.size()) {
 			Set<String> remaining = new HashSet<>(definitionNames);
-			remaining.removeAll(sortedDefinitionNames);
+			sortedDefinitionNames.forEach(remaining::remove);
 			List<String> cycle = Utils.determineCycle(remaining, dependencies);
 			TPreParserIdentifier firstDefinitionToken = definitionMap.get(cycle.get(0));
 			throw new PreParseException(firstDefinitionToken, "Cyclic references in definitions: " + String.join(" -> ", cycle));

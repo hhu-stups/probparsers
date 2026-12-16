@@ -181,19 +181,24 @@ public final class Utils {
 	}
 
 	public static <T> List<T> sortByTopologicalOrder(final Map<T, Set<T>> dependencies) {
-		final Set<T> allValues = new HashSet<>(dependencies.keySet());
-		ArrayList<T> sortedList = new ArrayList<>();
-		boolean newRun = true;
-		while (newRun) {
-			newRun = false;
-			final ArrayList<T> todo = new ArrayList<>(allValues);
-			todo.removeAll(sortedList);
-			for (T element : todo) {
-				Set<T> deps = new HashSet<>(dependencies.get(element));
-				deps.removeAll(sortedList);
-				if (deps.isEmpty()) {
-					sortedList.add(element);
-					newRun = true;
+		// cf. Kahn's algorithm
+		final Map<T, Integer> unresolvedCount = new HashMap<>();
+		final Map<T, List<T>> dependents = new HashMap<>();
+		final List<T> sortedList = new ArrayList<>();
+		dependencies.forEach((element, deps) -> {
+			unresolvedCount.put(element, deps.size());
+			for (T dep : deps) {
+				dependents.computeIfAbsent(dep, k -> new ArrayList<>()).add(element);
+			}
+			if (deps.isEmpty()) {
+				sortedList.add(element);
+			}
+		});
+		for (int i = 0; i < sortedList.size(); i++) {
+			for (T dependent : dependents.getOrDefault(sortedList.get(i), Collections.emptyList())) {
+				final int remaining = unresolvedCount.merge(dependent, -1, Integer::sum);
+				if (remaining == 0) {
+					sortedList.add(dependent);
 				}
 			}
 		}
