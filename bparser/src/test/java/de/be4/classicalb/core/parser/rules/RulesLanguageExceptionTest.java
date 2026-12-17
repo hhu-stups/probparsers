@@ -15,6 +15,7 @@ import util.Helpers;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class RulesLanguageExceptionTest {
 
@@ -43,7 +44,7 @@ public class RulesLanguageExceptionTest {
 
 	@Test
 	public void testChoiceSubstitutionException() {
-		final String testMachine = "RULES_MACHINE Test INITIALISATION CHOICE RULE_FAIL COUNTEREXAMPLE \"never\" END OR RULE_FAIL COUNTEREXAMPLE \"never\" END END  END";
+		final String testMachine = "RULES_MACHINE Test OPERATIONS RULE r BODY CHOICE RULE_FAIL COUNTEREXAMPLE \"never\" END OR RULE_FAIL COUNTEREXAMPLE \"never\" END END END END";
 		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
 		assertEquals("A CHOICE substitution is not allowed in a RULES_MACHINE.", e.getMessage());
 	}
@@ -140,10 +141,10 @@ public class RulesLanguageExceptionTest {
 	}
 
 	@Test
-	public void testSucceededRuleOperatorWrongNumberOfArgumentsException() {
+	public void testSucceededRuleOperatorNonIdentifierArgumentsException() {
 		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == SUCCEEDED_RULE(1,2) END";
 		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
-		assertEquals("The SUCCEEDED_RULE predicate operator expects exactly one rule identifier.", e.getMessage());
+		assertEquals("The SUCCEEDED_RULE predicate operator expects a list of rule identifiers.", e.getMessage());
 	}
 
 	@Test
@@ -154,10 +155,10 @@ public class RulesLanguageExceptionTest {
 	}
 
 	@Test
-	public void testFailedRuleOperatorWrongNumberOfArgumentsException() {
+	public void testFailedRuleOperatorNonIdentifierArgumentsException() {
 		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE(1,2) END";
 		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
-		assertEquals("The FAILED_RULE predicate operator expects exactly one rule identifier.", e.getMessage());
+		assertEquals("The FAILED_RULE predicate operator expects a list of rule identifiers.", e.getMessage());
 	}
 
 	@Test
@@ -168,17 +169,17 @@ public class RulesLanguageExceptionTest {
 	}
 
 	@Test
-	public void testNotCheckedRuleWrongNumberOfArgumentsException() {
+	public void testNotCheckedRuleNonIdentifierArgumentsException() {
 		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == NOT_CHECKED_RULE(1,2) END";
 		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
-		assertEquals("The NOT_CHECKED_RULE predicate operator expects exactly one rule identifier.", e.getMessage());
+		assertEquals("The NOT_CHECKED_RULE predicate operator expects a list of rule identifiers.", e.getMessage());
 	}
 
 	@Test
-	public void testDisabledRuleWrongNumberOfArgumentsException() {
+	public void testDisabledRuleNonIdentifierArgumentsException() {
 		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == DISABLED_RULE(1,2) END";
 		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
-		assertEquals("The DISABLED_RULE predicate operator expects exactly one rule identifier.", e.getMessage());
+		assertEquals("The DISABLED_RULE predicate operator expects a list of rule identifiers.", e.getMessage());
 	}
 
 	@Test
@@ -190,14 +191,14 @@ public class RulesLanguageExceptionTest {
 
 	@Test
 	public void testAssignToANonIdentifierException() {
-		final String testMachine = "RULES_MACHINE test INITIALISATION f(1) := 1 END";
+		final String testMachine = "RULES_MACHINE test OPERATIONS COMPUTATION c BODY f(1) := 1 END END";
 		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
 		assertEquals("There must be an identifier on the left side of the assign substitution. A function assignment 'f(1) := 1' is also not permitted.", e.getMessage());
 	}
 
 	@Test
 	public void testRenamingOperationCallsException() {
-		final String testMachine = "RULES_MACHINE test INITIALISATION f <-- Foo.bar END";
+		final String testMachine = "RULES_MACHINE test OPERATIONS COMPUTATION c BODY f <-- Foo.bar END END";
 		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
 		assertEquals("Renaming of operation names is not allowed.", e.getMessage());
 	}
@@ -368,5 +369,145 @@ public class RulesLanguageExceptionTest {
 		final String testMachine = "RULES_MACHINE test OPERATIONS FUNCTION a /*@desc dd */ <-- foo BODY skip END END";
 		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
 		assertEquals("Identifier expected.", e.getMessage());
+	}
+
+	@Test
+	public void testFailedRuleOperatorWithSingleNonIdentifierArgumentException() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE(1) END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The FAILED_RULE predicate operator expects a list of rule identifiers.", e.getMessage());
+	}
+
+	@Test
+	public void testNotCheckedRuleWithNonIdentifierInListException() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == NOT_CHECKED_RULE(rule, 1+1) OPERATIONS RULE rule BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The NOT_CHECKED_RULE predicate operator expects a list of rule identifiers.", e.getMessage());
+	}
+
+	@Test
+	public void testFailedRuleAllErrorTypesWithNonIdentifierArgumentException() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE_ALL_ERROR_TYPES(1) END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The FAILED_RULE_ALL_ERROR_TYPES predicate operator expects exactly one rule identifier.", e.getMessage());
+	}
+
+	@Test
+	public void testFailedRuleAllErrorTypesWithTwoRulesException() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE_ALL_ERROR_TYPES(rule, rule) OPERATIONS RULE rule BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The FAILED_RULE_ALL_ERROR_TYPES predicate operator expects exactly one rule identifier.", e.getMessage());
+	}
+
+	@Test
+	public void testUnknownRuleInRuleListInProject() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE(rule, unknownRule) OPERATIONS RULE rule BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesProjectAsPrologTerm(testMachine));
+		assertEquals("Unknown rule 'unknownRule'.", e.getMessage());
+	}
+
+	@Test
+	public void testUnknownRuleInRuleListInSingleMachine() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == SUCCEEDED_RULE(rule, unknownRule) OPERATIONS RULE rule BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("'unknownRule' does not match any rule visible to this machine.", e.getMessage());
+	}
+
+	@Test
+	public void testUnknownIdentifierInUncheckedMessage() {
+		final String testMachine = "RULES_MACHINE Test OPERATIONS RULE r BODY RULE_FORALL x WHERE x : 1..3 EXPECT x > 0 UNCHECKED unknownId COUNTEREXAMPLE \"fail\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesProjectAsPrologTerm(testMachine));
+		assertEquals("Unknown identifier 'unknownId'.", e.getMessage());
+	}
+
+	@Test
+	public void testDefineInRuleException() {
+		final String testMachine = "RULES_MACHINE Test OPERATIONS RULE r BODY DEFINE d VALUE {1} END; RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("A DEFINE substitution is only allowed in a COMPUTATION operation.", e.getMessage());
+	}
+
+	@Test
+	public void testDefineInFunctionException() {
+		final String testMachine = "RULES_MACHINE Test OPERATIONS FUNCTION out <-- f BODY DEFINE d VALUE {1} END; out := 1 END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("A DEFINE substitution is only allowed in a COMPUTATION operation.", e.getMessage());
+	}
+
+	@Test
+	public void testVariablesClauseException() {
+		final String testMachine = "RULES_MACHINE Test VARIABLES vv INVARIANT vv : INTEGER INITIALISATION vv :(vv = 42) END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The VARIABLES clause is not allowed in a RULES_MACHINE.", e.getMessage());
+	}
+
+	@Test
+	public void testAbstractVariablesClauseException() {
+		final String testMachine = "RULES_MACHINE Test ABSTRACT_VARIABLES vv INVARIANT vv : INTEGER INITIALISATION vv :(vv = 42) END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The VARIABLES clause is not allowed in a RULES_MACHINE.", e.getMessage());
+	}
+
+	@Test
+	public void testConcreteVariablesClauseException() {
+		final String testMachine = "RULES_MACHINE Test CONCRETE_VARIABLES vv INVARIANT vv : INTEGER INITIALISATION vv :(vv = 42) END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The CONCRETE_VARIABLES clause is not allowed in a RULES_MACHINE.", e.getMessage());
+	}
+
+	@Test
+	public void testInvariantClauseException() {
+		final String testMachine = "RULES_MACHINE Test CONSTANTS k PROPERTIES k = 1 INVARIANT k = 1 END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The INVARIANT clause is not allowed in a RULES_MACHINE.", e.getMessage());
+	}
+
+	@Test
+	public void testInitialisationClauseException() {
+		final String testMachine = "RULES_MACHINE Test INITIALISATION skip END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("The INITIALISATION clause is not allowed in a RULES_MACHINE.", e.getMessage());
+	}
+
+	@Test
+	public void testFailedRuleErrorTypeOutOfRangeException() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE_ERROR_TYPE(rule1, 2) OPERATIONS RULE rule1 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesProjectAsPrologTerm(testMachine));
+		assertEquals("Invalid error type '2' for rule 'rule1' (the rule has 1 error type(s)).", e.getMessage());
+	}
+
+	@Test
+	public void testGetRuleCounterexamplesErrorTypeOutOfRangeException() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == GET_RULE_COUNTEREXAMPLES(rule1, 0) = {} OPERATIONS RULE rule1 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesProjectAsPrologTerm(testMachine));
+		assertEquals("Invalid error type '0' for rule 'rule1' (the rule has 1 error type(s)).", e.getMessage());
+	}
+
+	@Test
+	public void testReplacesInFunctionException() {
+		final String testMachine = "RULES_MACHINE Test OPERATIONS FUNCTION out <-- f1 BODY out := 1 END; FUNCTION out <-- f2 REPLACES f1 BODY out := 2 END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesMachineAsPrologTerm(testMachine));
+		assertEquals("REPLACES is not an attribute of a FUNCTION operation.", e.getMessage());
+	}
+
+	@Test
+	public void testReplacementOfUnknownOperationException() {
+		final String testMachine = "RULES_MACHINE Test OPERATIONS RULE r2 REPLACES rX BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesProjectAsPrologTerm(testMachine));
+		assertEquals("Unknown operation 'rX' in REPLACES clause.", e.getMessage());
+	}
+
+	@Test
+	public void testCyclicReplacementException() {
+		final String testMachine = "RULES_MACHINE Test OPERATIONS RULE r1 REPLACES r2 BODY RULE_FAIL COUNTEREXAMPLE \"one\" END END; RULE r2 REPLACES r1 BODY RULE_FAIL COUNTEREXAMPLE \"two\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesProjectAsPrologTerm(testMachine));
+		assertEquals("Cyclic replacement of operation 'r2'.", e.getMessage());
+	}
+
+	@Test
+	public void testSelfReplacementException() {
+		final String testMachine = "RULES_MACHINE Test OPERATIONS RULE r1 REPLACES r1 BODY RULE_FAIL COUNTEREXAMPLE \"one\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> RulesUtil.getRulesProjectAsPrologTerm(testMachine));
+		assertEquals("Cyclic replacement of operation 'r1'.", e.getMessage());
 	}
 }

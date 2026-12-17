@@ -3,11 +3,13 @@ package de.be4.classicalb.core.parser.rules;
 import de.be4.classicalb.core.parser.exceptions.BParseException;
 import de.be4.classicalb.core.parser.exceptions.CheckException;
 
+import org.junit.Ignore;
 import org.junit.Test;
 
 import util.Helpers;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public class RulesProjectExceptionTest {
 
@@ -50,4 +52,37 @@ public class RulesProjectExceptionTest {
 	public void testRulesMachineInOrdinaryMachineFileException() {
 		Helpers.assertThrowsCompound(BParseException.class, () -> Helpers.parseFile("rules/project/RulesMachineInOrdinaryMachineFile.mch"));
 	}
+
+	@Test
+	public void testUnknownIdentifierInReferencedMachine() {
+		final String main = "RULES_MACHINE Main END";
+		final String other = "RULES_MACHINE Other OPERATIONS RULE r BODY RULE_FAIL WHEN unknownId = 1 COUNTEREXAMPLE \"fail\" END END END";
+		RulesProject project = new RulesProject();
+		project.parseRulesMachines(main, other);
+		project.checkAndTranslateProject();
+		assertEquals(1, project.getBExceptionList().size());
+		assertEquals("Unknown identifier 'unknownId'.", project.getBExceptionList().get(0).getMessage());
+	}
+
+	@Test
+	@Ignore
+	public void testConflictingDefinitionsInDifferentMachines() {
+		final String machine1 = "RULES_MACHINE M1 DEFINITIONS MAX == 10 OPERATIONS COMPUTATION c1 BODY DEFINE v1 VALUE MAX END END END";
+		final String machine2 = "RULES_MACHINE M2 DEFINITIONS MAX == 20 OPERATIONS COMPUTATION c2 BODY DEFINE v2 VALUE MAX END END END";
+		RulesProject project = new RulesProject();
+		project.parseRulesMachines(machine1, machine2);
+		project.checkAndTranslateProject();
+		assertEquals(1, project.getBExceptionList().size());
+		assertEquals("Duplicate definition 'MAX' is already included in a referenced machine.", project.getBExceptionList().get(0).getMessage());
+	}
+
+	@Test
+	public void testLibraryDefinitionInDifferentMachines() {
+		final String machine = "RULES_MACHINE M1 DEFINITIONS TO_STRING(sss) == \"0\"; EXTERNAL_FUNCTION_TO_STRING(TO_STRING_TYPE) == (TO_STRING_TYPE --> STRING); END";
+		RulesProject project = new RulesProject();
+		project.parseRulesMachines(machine, machine);
+		project.checkAndTranslateProject();
+		assertTrue(project.getBExceptionList().isEmpty());
+	}
+
 }

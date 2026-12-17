@@ -6,7 +6,8 @@ import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -22,7 +23,6 @@ import de.be4.classicalb.core.parser.exceptions.CheckException;
 import de.be4.classicalb.core.parser.grammars.RulesGrammar;
 import de.be4.classicalb.core.parser.node.*;
 import de.be4.classicalb.core.parser.util.ASTBuilder;
-import de.be4.classicalb.core.parser.util.Utils;
 import de.prob.prolog.output.IPrologTermOutput;
 import de.prob.prolog.output.PrologTermOutput;
 
@@ -49,10 +49,7 @@ public class RulesTransformation extends DepthFirstAdapter {
 	private final IDefinitions iDefinitions;
 	private final Start start;
 	private final RulesMachineChecker rulesMachineChecker;
-	private final ArrayList<CheckException> errorList = new ArrayList<>();
-	private final ArrayList<String> ruleNames = new ArrayList<>();
-	private final ArrayList<TIdentifierLiteral> ruleOperationLiteralList = new ArrayList<>();
-	private final ArrayList<TIdentifierLiteral> computationLiteralList = new ArrayList<>();
+	private final List<CheckException> errorList = new ArrayList<>();
 
 	private final List<AIdentifierExpression> variablesList = new ArrayList<>();
 	private final List<PPredicate> invariantList = new ArrayList<>();
@@ -66,8 +63,8 @@ public class RulesTransformation extends DepthFirstAdapter {
 	private int nestedForLoopCount = 0;
 	private int ruleBodyCount = 0;
 
-	// some operations may be deleted by they are replaced other operations
-	private final HashSet<String> operationsToBeDeleted = new HashSet<>();
+	// replaced operation -> replacing operation; replaced operations are deleted
+	private final Map<String, AbstractOperation> replacedBy = new HashMap<>();
 
 	/**
 	 * @param start
@@ -96,10 +93,8 @@ public class RulesTransformation extends DepthFirstAdapter {
 		this.allOperations = allOperations;
 
 		for (AbstractOperation operation : allOperations.values()) {
-			if (null != operation.getReplacesIdentifier()) {
-				AIdentifierExpression idExpr = operation.getReplacesIdentifier();
-				String opName = Utils.getAIdentifierAsString(idExpr);
-				operationsToBeDeleted.add(opName);
+			if (operation.replacesOperation()) {
+				replacedBy.put(operation.getReplacedOperationName(), operation);
 			}
 		}
 	}
@@ -111,127 +106,47 @@ public class RulesTransformation extends DepthFirstAdapter {
 		if (!this.errorList.isEmpty()) {
 			File machineFile = this.rulesMachineChecker.getFile();
 			String machineFilePath = machineFile == null ? null : machineFile.getPath();
-			List<BException> list = new ArrayList<>();
-			for (CheckException checkException : this.errorList) {
-				list.add(new BException(machineFilePath, checkException));
-			}
-			throw new BCompoundException(list);
+			throw new BCompoundException(this.errorList.stream()
+					.map(e -> new BException(machineFilePath, e)).collect(Collectors.toList()));
 		}
-	}
-
-	public List<AbstractOperation> getOperations() {
-		return this.rulesMachineChecker.getOperations();
-	}
-
-	public List<String> getComputations() {
-		List<String> list = new ArrayList<>();
-		for (TIdentifierLiteral literal : computationLiteralList) {
-			list.add(literal.getText());
-		}
-		return list;
 	}
 
 	@Override
-	public void outStart(Start node) {
-		ClauseFinder finder = new ClauseFinder();
-		node.apply(finder);
-		if (!variablesList.isEmpty()) {
-			AAbstractMachineParseUnit abstractMachineParseUnit = finder.abstractMachineParseUnit;
-			AInitialisationMachineClause initialisationMachineClause;
-			AInvariantMachineClause invariantMachineClause;
-			AVariablesMachineClause variablesMachineClause;
-			if (finder.variablesMachineClause == null) {
-				variablesMachineClause = new AVariablesMachineClause();
-				abstractMachineParseUnit.getMachineClauses().add(0, variablesMachineClause);
-				invariantMachineClause = new AInvariantMachineClause();
-				abstractMachineParseUnit.getMachineClauses().add(1, invariantMachineClause);
-				initialisationMachineClause = new AInitialisationMachineClause();
-				abstractMachineParseUnit.getMachineClauses().add(2, initialisationMachineClause);
-			} else {
-				variablesMachineClause = finder.variablesMachineClause;
-				invariantMachineClause = finder.invariantMachineClause;
-				initialisationMachineClause = finder.initialisationMachineClause;
-			}
-
-			ArrayList<PPredicate> invariantPredicateList = new ArrayList<>();
-			if (invariantMachineClause.getPredicates() != null) {
-				invariantPredicateList.add(invariantMachineClause.getPredicates());
-			}
-
-			ArrayList<PSubstitution> initSubstitutionList = new ArrayList<>();
-			if (initialisationMachineClause.getSubstitutions() != null) {
-				initSubstitutionList.add(initialisationMachineClause.getSubstitutions());
-			}
-
-			invariantPredicateList.addAll(invariantList);
-			initSubstitutionList.addAll(initialisationList);
-
-			// VARIABLES
-			variablesMachineClause.getIdentifiers().addAll(variablesList);
-			// INVARIANT
-			final PPredicate conjunction = createConjunction(invariantPredicateList);
-			invariantMachineClause.setPredicates(conjunction);
-
-			// INITIALISATION
-			if (initSubstitutionList.size() == 1) {
-				initialisationMachineClause.setSubstitutions(initSubstitutionList.get(0));
-			} else {
-				ASequenceSubstitution seqSubstitution = new ASequenceSubstitution(initialisationList);
-				initialisationMachineClause.setSubstitutions(seqSubstitution);
-			}
+	public void outAAbstractMachineParseUnit(AAbstractMachineParseUnit node) {
+		if (variablesList.isEmpty()) {
+			return;
 		}
-	}
-
-	static class ClauseFinder extends DepthFirstAdapter {
-		AAbstractMachineParseUnit abstractMachineParseUnit = null;
-		AVariablesMachineClause variablesMachineClause = null;
-		AInvariantMachineClause invariantMachineClause = null;
-		AInitialisationMachineClause initialisationMachineClause = null;
-
-		@Override
-		public void inAAbstractMachineParseUnit(AAbstractMachineParseUnit node) {
-			abstractMachineParseUnit = node;
-		}
-
-		@Override
-		public void inAVariablesMachineClause(AVariablesMachineClause node) {
-			variablesMachineClause = node;
-		}
-
-		@Override
-		public void inAInvariantMachineClause(AInvariantMachineClause node) {
-			invariantMachineClause = node;
-		}
-
-		@Override
-		public void inAInitialisationMachineClause(AInitialisationMachineClause node) {
-			initialisationMachineClause = node;
-		}
+		final List<PMachineClause> machineClauses = node.getMachineClauses();
+		machineClauses.add(0, new AVariablesMachineClause(new ArrayList<>(variablesList)));
+		machineClauses.add(1, new AInvariantMachineClause(createConjunction(invariantList)));
+		final PSubstitution initialisation = initialisationList.size() == 1 ? initialisationList.get(0)
+				: new ASequenceSubstitution(initialisationList);
+		machineClauses.add(2, new AInitialisationMachineClause(initialisation));
 	}
 
 	@Override
 	public void caseAComputationOperation(AComputationOperation node) {
-		if (operationsToBeDeleted.contains(node.getName().getText())) {
+		if (replacedBy.containsKey(node.getName().getText())) {
 			node.replaceBy(null);
 		} else {
 			ComputationOperation computationOperation = this.rulesMachineChecker.getComputationOperation(node);
-			if (computationOperation.replacesOperation()) {
-				this.currentComputationIdentifier = computationOperation.getReplacesIdentifier().getIdentifier()
-						.getFirst();
-			} else {
-				this.currentComputationIdentifier = computationOperation.getNameLiteral();
-			}
+			this.currentComputationIdentifier = computationOperation.getNameLiteral().clone();
+			this.currentComputationIdentifier.setText(getNameWithReplace(computationOperation));
 			super.caseAComputationOperation(node);
 		}
 	}
 
 	public List<PPredicate> getOperationDependenciesAsPredicateList(AbstractOperation operation) {
 		List<PPredicate> result = new ArrayList<>();
-		for (AbstractOperation op : operation.getRequiredDependencies()) {
+		final List<AbstractOperation> dependencies = new ArrayList<>(operation.getRequiredDependencies());
+		dependencies.sort(Comparator.comparing(AbstractOperation::getName));
+		for (AbstractOperation op : dependencies) {
+			final TIdentifierLiteral name = op.getNameLiteral().clone();
+			name.setText(getNameWithReplace(op));
 			if (op instanceof RuleOperation) {
-				result.add(createEqualPredicate(op.getNameLiteral(), RULE_SUCCESS));
+				result.add(createEqualPredicate(name, RULE_SUCCESS));
 			} else if (op instanceof ComputationOperation) {
-				result.add(createEqualPredicate(op.getNameLiteral(), COMPUTATION_EXECUTED));
+				result.add(createEqualPredicate(name, COMPUTATION_EXECUTED));
 			}
 		}
 		return result;
@@ -240,69 +155,38 @@ public class RulesTransformation extends DepthFirstAdapter {
 	@Override
 	public void outAComputationOperation(AComputationOperation node) {
 		final ComputationOperation compOperation = this.rulesMachineChecker.getComputationOperation(node);
-		computationLiteralList.add(node.getName());
-		if (operationsToBeDeleted.contains(node.getName().getText())) {
-			node.replaceBy(null);
-			return;
+		// operation name: a replacing computation takes over the name of the first computation of its chain
+		final TIdentifierLiteral nameLiteral;
+		final AIdentifierExpression nameIdentifier;
+		if (compOperation.replacesOperation()) {
+			nameLiteral = compOperation.getReplacesIdentifier().getIdentifier().getFirst().clone();
+			nameLiteral.setText(getNameWithReplace(compOperation));
+			nameIdentifier = createIdentifier(nameLiteral.getText(), compOperation.getReplacesIdentifier());
+		} else {
+			nameLiteral = node.getName().clone();
+			nameIdentifier = new AIdentifierExpression(Collections.singletonList(nameLiteral.clone()));
 		}
 
-		AOperation operation = new AOperation();
-		AIdentifierExpression nameIdentifier;
-		{
-			// defining the operation name
-			// the SableCC node AOperation.class requires a list of
-			// TIdentifierLiterals as name
-			final List<TIdentifierLiteral> operationNameList = new ArrayList<>();
-			if (null != compOperation.getReplacesIdentifier()) {
-
-				// renaming the operation
-				final TIdentifierLiteral first = compOperation.getReplacesIdentifier().getIdentifier().getFirst();
-				operationNameList.add(first.clone());
-				nameIdentifier = compOperation.getReplacesIdentifier().clone();
-			} else {
-				operationNameList.add(node.getName().clone());
-				// TODO refactor
-				nameIdentifier = new AIdentifierExpression(operationNameList).clone();
-			}
-			operation.setOpName(operationNameList);
-		}
-
-		AEqualPredicate grd1 = new AEqualPredicate(nameIdentifier.clone(), createStringExpression(COMPUTATION_NOT_EXECUTED));
-		ASelectSubstitution select = new ASelectSubstitution();
-		{
-			// guard
-			final List<PPredicate> selectConditionList = new ArrayList<>();
-			selectConditionList.add(grd1);
-			selectConditionList.addAll(getOperationDependenciesAsPredicateList(compOperation));
-			select.setCondition(createConjunction(selectConditionList));
-		}
-		{
-			// substitution
-			final ArrayList<PExpression> varList = new ArrayList<>();
-			final ArrayList<PExpression> exprList = new ArrayList<>();
-			varList.add(nameIdentifier.clone());
-			exprList.add(new AStringExpression(new TStringLiteral(COMPUTATION_EXECUTED)));
-			AAssignSubstitution assign = new AAssignSubstitution(varList, exprList);
-			select.setThen(new ASequenceSubstitution(createSubstitutionList(node.getBody(), assign)));
-		}
-
-		operation.setOperationBody(select);
+		// SELECT comp = "NOT_EXECUTED" & dependencies THEN body; comp := "EXECUTED" END
+		final List<PPredicate> selectConditionList = new ArrayList<>();
+		selectConditionList.add(new AEqualPredicate(nameIdentifier.clone(), createStringExpression(COMPUTATION_NOT_EXECUTED)));
+		selectConditionList.addAll(getOperationDependenciesAsPredicateList(compOperation));
+		final AAssignSubstitution assign = new AAssignSubstitution(createExpressionList(nameIdentifier.clone()),
+				createExpressionList(createStringExpression(COMPUTATION_EXECUTED)));
+		final ASelectSubstitution select = new ASelectSubstitution(createConjunction(selectConditionList),
+				new ASequenceSubstitution(createSubstitutionList(node.getBody(), assign)), new ArrayList<>(), null);
 		// replacing the computation by an ordinary operation
-		node.replaceBy(operation);
+		node.replaceBy(new AOperation(new ArrayList<>(), Collections.singletonList(nameLiteral), new ArrayList<>(), select));
 
 		// create variables in VARIABLES clause
 		variablesList.add(nameIdentifier.clone());
 
-		/*-
-		 * create predicate in INVARIANT
-		 * Compute_foo : {"COMPUTATION_EXECUTED", "COMPUTATION_NOT_EXECUTED","COMPUTATION_DISABLED" }
-		 */
+		// create predicate in INVARIANT
+		// Compute_foo : {"COMPUTATION_EXECUTED", "COMPUTATION_NOT_EXECUTED","COMPUTATION_DISABLED" }
 		final ASetExtensionExpression set = new ASetExtensionExpression(
-			Stream.of(COMPUTATION_EXECUTED, COMPUTATION_NOT_EXECUTED, COMPUTATION_DISABLED)
-				.map(ASTBuilder::createStringExpression).collect(Collectors.toList()));
-		final AMemberPredicate member = new AMemberPredicate(nameIdentifier.clone(), set);
-
-		invariantList.add(member);
+				Stream.of(COMPUTATION_EXECUTED, COMPUTATION_NOT_EXECUTED, COMPUTATION_DISABLED)
+						.map(ASTBuilder::createStringExpression).collect(Collectors.toList()));
+		invariantList.add(new AMemberPredicate(nameIdentifier.clone(), set));
 
 		PExpression value;
 		if (compOperation.getActivationPredicate() != null) {
@@ -313,14 +197,13 @@ public class RulesTransformation extends DepthFirstAdapter {
 			value = createStringExpression(COMPUTATION_NOT_EXECUTED);
 		}
 		// create substitution in INITIALISATION clause
-		final AAssignSubstitution initSub = new AAssignSubstitution(createExpressionList(nameIdentifier.clone()),
-				createExpressionList(value));
-		initialisationList.add(initSub);
+		initialisationList.add(new AAssignSubstitution(createExpressionList(nameIdentifier.clone()),
+				createExpressionList(value)));
 	}
 
 	@Override
 	public void caseARuleOperation(ARuleOperation node) {
-		if (operationsToBeDeleted.contains(this.rulesMachineChecker.getRuleOperation(node).getOriginalName())) {
+		if (replacedBy.containsKey(this.rulesMachineChecker.getRuleOperation(node).getOriginalName())) {
 			node.replaceBy(null);
 		} else {
 			// transform rule operation
@@ -337,10 +220,7 @@ public class RulesTransformation extends DepthFirstAdapter {
 
 	@Override
 	public void outARuleOperation(ARuleOperation node) {
-		final String ruleName = currentRule.getOriginalName();
-		currentRule.getReplacesIdentifier();
-		ruleOperationLiteralList.add(node.getRuleName());
-		ruleNames.add(ruleName);
+		final String ruleName = getNameWithReplace(currentRule);
 
 		// SELECT ruleName /= "NOT_CHECKED" THEN
 		// ... END
@@ -357,7 +237,7 @@ public class RulesTransformation extends DepthFirstAdapter {
 		// previous solution checked for fails after the rule body and decided for success if no fail occurred
 		// => should be equivalent to:
 		// IF rule_Counterexamples /= {} THEN RULE_FAIL ELSE RULE_SUCCESS END
-		subList.add(createRuleSuccessAssignment(currentRule.getNameLiteral()));
+		subList.add(createRuleAssignment(ruleName, RULE_SUCCESS));
 		subList.add(node.getRuleBody());
 
 		final String ctName = ruleName + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
@@ -395,7 +275,7 @@ public class RulesTransformation extends DepthFirstAdapter {
 				new ADescriptionPragma(Collections.singletonList(new TPragmaFreeText(sw.toString()))),
 				new AOperation(
 						Collections.emptyList(),
-						Collections.singletonList(node.getRuleName().clone()),
+						Collections.singletonList(new TIdentifierLiteral(ruleName)),
 						Collections.emptyList(),
 						select
 		)));
@@ -403,14 +283,14 @@ public class RulesTransformation extends DepthFirstAdapter {
 		/* ******************************************************* */
 
 		// VARIABLES
-		variablesList.add(createIdentifier(node.getRuleName()));
+		variablesList.add(createIdentifier(ruleName));
 
 		// INVARIANT
 		ASetExtensionExpression set = new ASetExtensionExpression(
 			Stream.of(RULE_FAIL, RULE_SUCCESS, RULE_NOT_CHECKED, RULE_DISABLED)
 				.map(ASTBuilder::createStringExpression).collect(Collectors.toList()));
 		AMemberPredicate member = createPositionedNode(
-				new AMemberPredicate(createIdentifier(node.getRuleName()), set), node);
+				new AMemberPredicate(createIdentifier(ruleName), set), node);
 
 		invariantList.add(member);
 
@@ -427,42 +307,17 @@ public class RulesTransformation extends DepthFirstAdapter {
 			value = createStringExpression(RULE_NOT_CHECKED);
 		}
 		final AAssignSubstitution initSub = new AAssignSubstitution(
-				createExpressionList(createIdentifier(node.getRuleName())), createExpressionList(value));
+				createExpressionList(createIdentifier(ruleName)), createExpressionList(value));
 		initialisationList.add(initSub);
-		// VARIABLES ...
-		variablesList.add(createIdentifier(ctName, node.getRuleName().clone()));
-		variablesList.add(createIdentifier(sfName, node.getRuleName().clone()));
-		variablesList.add(createIdentifier(ucName, node.getRuleName().clone()));
 
-		// INVARIANT rule1#Counterexamples : POW(INTEGER*STRING)
-		final AMemberPredicate ctTypingPredicate = new AMemberPredicate(
-			createIdentifier(ctName),
-			new APowSubsetExpression(new AMultOrCartExpression(new ANatural1SetExpression(), new AStringSetExpression()))
-		);
-		invariantList.add(createPositionedNode(ctTypingPredicate, node));
-
-		//  rule1#Successful : POW(INTEGER*STRING)
-		final AMemberPredicate sfTypingPredicate = new AMemberPredicate(
-			createIdentifier(sfName),
-			new APowSubsetExpression(new AMultOrCartExpression(new ANatural1SetExpression(), new AStringSetExpression()))
-		);
-		invariantList.add(createPositionedNode(sfTypingPredicate, node));
-
-		//  rule1#Unchecked : POW(INTEGER*STRING)
-		final AMemberPredicate ucTypingPredicate = new AMemberPredicate(
-				createIdentifier(ucName),
-				new APowSubsetExpression(new AMultOrCartExpression(new ANatural1SetExpression(), new AStringSetExpression()))
-		);
-		invariantList.add(createPositionedNode(ucTypingPredicate, node));
-
-		// INITIALISATION rule1#Counterexamples := {}
-		initialisationList.add(createAssignNode(createIdentifier(ctName, node.getRuleName().clone()), new AEmptySetExpression()));
-
-		//  rule1#Successful := {}
-		initialisationList.add(createAssignNode(createIdentifier(sfName, node.getRuleName().clone()), new AEmptySetExpression()));
-
-		//  rule1#Successful := {}
-		initialisationList.add(createAssignNode(createIdentifier(ucName, node.getRuleName().clone()), new AEmptySetExpression()));
+		// rule_Counterexamples, rule_Successful, rule_Unchecked: POW(INTEGER*STRING), initially {}
+		for (String name : Arrays.asList(ctName, sfName, ucName)) {
+			variablesList.add(createIdentifier(name, node.getRuleName()));
+			invariantList.add(createPositionedNode(new AMemberPredicate(createIdentifier(name),
+							new APowSubsetExpression(new AMultOrCartExpression(new AIntegerSetExpression(), new AStringSetExpression()))),
+					node));
+			initialisationList.add(createAssignNode(createIdentifier(name, node.getRuleName()), new AEmptySetExpression()));
+		}
 	}
 
 	@Override
@@ -491,16 +346,17 @@ public class RulesTransformation extends DepthFirstAdapter {
 					String.format("'%s' does not match any rule visible to this machine.", ruleName), node));
 			return;
 		}
-		final RuleOperation rule = (RuleOperation) operation;
-		final String name = ruleName + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
+		final RuleOperation rule = (RuleOperation) getFinalReplacement(operation);
+		final String name = getNameWithReplace(rule) + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
 		if (node.getIdentifiers().size() == 1) {
 			final AIdentifierExpression ctVariable = createIdentifier(name, pExpression);
 			final ARangeExpression range = createPositionedNode(new ARangeExpression(ctVariable), node);
 			node.replaceBy(range);
 		} else {
-			PExpression funcCall = getSetOfErrorMessagesByErrorType(name, node.getIdentifiers().get(1),
-					rule.getNumberOfErrorTypes());
-			node.replaceBy(funcCall);
+			PExpression funcCall = getSetOfErrorMessagesByErrorType(name, node.getIdentifiers().get(1), rule);
+			if (funcCall != null) {
+				node.replaceBy(funcCall);
+			}
 		}
 	}
 
@@ -517,23 +373,30 @@ public class RulesTransformation extends DepthFirstAdapter {
 			node));
 	}
 
-	private AAssignSubstitution createRuleSuccessAssignment(final TIdentifierLiteral ruleLiteral) {
-		return createRuleAssignment(ruleLiteral, RULE_SUCCESS);
+	// name of the first operation of the REPLACES chain (r1 for r3 REPLACES r2 REPLACES r1),
+	// used for the B operation and all variables
+	private String getNameWithReplace(AbstractOperation op) {
+		for (int i = 0; op.replacesOperation() && i < allOperations.size(); i++) {
+			op = allOperations.getOrDefault(op.getReplacedOperationName(), op);
+		}
+		return op.getOriginalName();
 	}
 
-	private AAssignSubstitution createRuleFailAssignment(final TIdentifierLiteral ruleLiteral) {
-		// rule1 := "FAIL"
-		return createRuleAssignment(ruleLiteral, RULE_FAIL);
+	// last operation of the REPLACES chain (r3 for r3 REPLACES r2 REPLACES r1), i.e. the body that is executed
+	private AbstractOperation getFinalReplacement(AbstractOperation op) {
+		for (int i = 0; replacedBy.containsKey(op.getOriginalName()) && i < allOperations.size(); i++) {
+			op = replacedBy.get(op.getOriginalName());
+		}
+		return op;
 	}
 
-	private AAssignSubstitution createRuleAssignment(TIdentifierLiteral ruleLiteral, String ruleStatus) {
-		return createAssignNode(createIdentifier(ruleLiteral), createStringExpression(ruleStatus));
+	private AAssignSubstitution createRuleAssignment(String ruleName, String ruleStatus) {
+		return createAssignNode(createIdentifier(ruleName), createStringExpression(ruleStatus));
 	}
 
-	private PSubstitution createConditionalFailAssignment() {
+	private PSubstitution createConditionalFailAssignment(final String ruleName) {
 		PPredicate ifCondition = new ANotEqualPredicate(createIdentifier(RESULT_TUPLE), new AEmptySetExpression());
-		return new AIfSubstitution(ifCondition, createRuleFailAssignment(currentRule.getNameLiteral()),
-				new ArrayList<>(), null);
+		return new AIfSubstitution(ifCondition, createRuleAssignment(ruleName, RULE_FAIL), new ArrayList<>(), null);
 	}
 
 	@Override
@@ -575,7 +438,8 @@ public class RulesTransformation extends DepthFirstAdapter {
 	}
 
 	private PSubstitution createCounterExampleSubstitution(int errorIndex, PExpression setOfCounterexamples, boolean conditionalFail) {
-		final String ctName = currentRule.getOriginalName() + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
+		final String ruleName = getNameWithReplace(currentRule);
+		final String ctName = ruleName + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
 
 		final AUnionExpression union = new AUnionExpression(createIdentifier(ctName),
 				createPositionedNode(new AMultOrCartExpression(
@@ -584,16 +448,12 @@ public class RulesTransformation extends DepthFirstAdapter {
 						setOfCounterexamples.clone()), setOfCounterexamples));
 		AAssignSubstitution assign = new AAssignSubstitution(createExpressionList(createIdentifier(ctName)),
 				createExpressionList(union));
-		if (conditionalFail) {
-			return createSequenceSubstitution(assign, createConditionalFailAssignment());
-		} else {
-			return createSequenceSubstitution(assign, createRuleFailAssignment(currentRule.getNameLiteral()));
-		}
-
+		return createSequenceSubstitution(assign,
+				conditionalFail ? createConditionalFailAssignment(ruleName) : createRuleAssignment(ruleName, RULE_FAIL));
 	}
 
 	private PSubstitution createSuccessfulSubstitution(PExpression setOfSuccessMessages) {
-		final String sfName = currentRule.getOriginalName() + RULE_SUCCESSFUL_VARIABLE_SUFFIX;
+		final String sfName = getNameWithReplace(currentRule) + RULE_SUCCESSFUL_VARIABLE_SUFFIX;
 
 		final AUnionExpression union = new AUnionExpression(createIdentifier(sfName),
 			createPositionedNode(new AMultOrCartExpression(
@@ -609,7 +469,7 @@ public class RulesTransformation extends DepthFirstAdapter {
 	}
 
 	private PSubstitution createUncheckedSubstitution(PExpression uncheckedMessage) {
-		final String ucName = currentRule.getOriginalName() + RULE_UNCHECKED_VARIABLE_SUFFIX;
+		final String ucName = getNameWithReplace(currentRule) + RULE_UNCHECKED_VARIABLE_SUFFIX;
 		final AUnionExpression union = new AUnionExpression(createIdentifier(ucName),
 				createPositionedNode(new ASetExtensionExpression(Collections.singletonList(new ACoupleExpression(
 						Arrays.asList(createIntegerExpression(ruleBodyCount), uncheckedMessage.clone())))), uncheckedMessage));
@@ -644,15 +504,24 @@ public class RulesTransformation extends DepthFirstAdapter {
 	}
 
 	private PExpression getSetOfErrorMessagesByErrorType(String name, PExpression errorTypeNode,
-			int numberOfErrorTypes) {
-		final String LAMBDA_IDENTIFIER = "$x";
-		final ALambdaExpression lambda = new ALambdaExpression(
-			createExpressionList(createIdentifier(LAMBDA_IDENTIFIER)),
-			new AMemberPredicate(createIdentifier(LAMBDA_IDENTIFIER),
-				new AIntervalExpression(createIntegerExpression(1), createIntegerExpression(numberOfErrorTypes))),
-			new AImageExpression(createIdentifier(name), createSetOfPExpression(createIdentifier(LAMBDA_IDENTIFIER)))
-		);
-		return new AFunctionExpression(lambda, createExpressionList(errorTypeNode));
+			RuleOperation rule) {
+		final int numberOfErrorTypes = rule.getNumberOfErrorTypes();
+		// The error type is known statically
+		final String text = ((AIntegerExpression) errorTypeNode).getLiteral().getText();
+		int errorType;
+		try {
+			errorType = Integer.parseInt(text);
+		} catch (NumberFormatException e) {
+			errorType = -1;
+		}
+		if (errorType < 1 || errorType > numberOfErrorTypes) {
+			errorList.add(new CheckException(String.format(
+					"Invalid error type '%s' for rule '%s' (the rule has %d error type(s)).", text,
+					rule.getOriginalName(), numberOfErrorTypes), errorTypeNode));
+			return null;
+		}
+		// rule_Counterexamples[{errorType}]
+		return new AImageExpression(createIdentifier(name), createSetOfPExpression(errorTypeNode));
 	}
 
 	@Override
@@ -660,21 +529,32 @@ public class RulesTransformation extends DepthFirstAdapter {
 		// currently all operator handle rule names
 		final List<PExpression> arguments = new ArrayList<>(node.getIdentifiers());
 		final String operatorName = node.getName().getText();
-		final AIdentifierExpression ruleIdentifier = (AIdentifierExpression) arguments.get(0);
-		final String ruleName = ruleIdentifier.getIdentifier().get(0).getText();
-		AbstractOperation operation = allOperations.get(ruleName);
-		if (!(operation instanceof RuleOperation)) {
-			errorList.add(new CheckException(
-					String.format("'%s' does not match any rule visible to this machine.", ruleName), node));
+		// SUCCEEDED_RULE, FAILED_RULE, NOT_CHECKED_RULE and DISABLED_RULE accept a list of rules,
+		// all other operators have exactly one rule as first argument
+		final boolean ruleListOperator = RulesGrammar.SUCCEEDED_RULE.equals(operatorName)
+				|| RulesGrammar.FAILED_RULE.equals(operatorName) || RulesGrammar.NOT_CHECKED_RULE.equals(operatorName)
+				|| RulesGrammar.DISABLED_RULE.equals(operatorName);
+		final List<PExpression> ruleArguments = ruleListOperator ? arguments : arguments.subList(0, 1);
+		boolean unknownRule = false;
+		for (PExpression ruleArgument : ruleArguments) {
+			final String name = ((AIdentifierExpression) ruleArgument).getIdentifier().get(0).getText();
+			if (!(allOperations.get(name) instanceof RuleOperation)) {
+				errorList.add(new CheckException(
+						String.format("'%s' does not match any rule visible to this machine.", name), ruleArgument));
+				unknownRule = true;
+			}
+		}
+		if (unknownRule) {
 			return;
 		}
-		final RuleOperation rule = (RuleOperation) operation;
+		final String ruleName = ((AIdentifierExpression) arguments.get(0)).getIdentifier().get(0).getText();
+		final RuleOperation rule = (RuleOperation) getFinalReplacement(allOperations.get(ruleName));
 		switch (operatorName) {
 			case RulesGrammar.SUCCEEDED_RULE:
 				replacePredicateOperator(node, arguments, RULE_SUCCESS);
 				return;
 			case RulesGrammar.SUCCEEDED_RULE_ERROR_TYPE:
-				replaceSucceededRuleErrorTypeOperator(node, ruleName, rule);
+				replaceSucceededRuleErrorTypeOperator(node, getNameWithReplace(rule), rule);
 				return;
 			case RulesGrammar.FAILED_RULE:
 				replacePredicateOperator(node, arguments, RULE_FAIL);
@@ -699,14 +579,19 @@ public class RulesTransformation extends DepthFirstAdapter {
 	private void replaceSucceededRuleErrorTypeOperator(AOperatorPredicate node, final String ruleName,
 			final RuleOperation rule) {
 		String name = ruleName + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
-		PExpression funcCall = getSetOfErrorMessagesByErrorType(name, node.getIdentifiers().get(1),
-				rule.getNumberOfErrorTypes());
-		node.replaceBy(new AEqualPredicate(funcCall, new AEmptySetExpression()));
+		PExpression funcCall = getSetOfErrorMessagesByErrorType(name, node.getIdentifiers().get(1), rule);
+		if (funcCall != null) {
+			// rule : {"SUCCESS", "FAIL"} & rule_Counterexamples[{k}] = {}
+			final PPredicate ruleChecked = createPositionedNode(new AMemberPredicate(createIdentifier(ruleName),
+					new ASetExtensionExpression(createExpressionList(createStringExpression(RULE_SUCCESS),
+							createStringExpression(RULE_FAIL)))), node);
+			node.replaceBy(new AConjunctPredicate(ruleChecked, new AEqualPredicate(funcCall, new AEmptySetExpression())));
+		}
 	}
 
 	private void replaceFailedRuleAllErrorTypesOperator(AOperatorPredicate node, final RuleOperation rule) {
 		// dom(rule_cts) = 1..n
-		String name = rule.getOriginalName() + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
+		String name = getNameWithReplace(rule) + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
 		AEqualPredicate equal = new AEqualPredicate(new ADomainExpression(createIdentifier(name)),
 				new AIntervalExpression(createIntegerExpression(1),
 						createIntegerExpression(rule.getNumberOfErrorTypes())));
@@ -714,19 +599,19 @@ public class RulesTransformation extends DepthFirstAdapter {
 	}
 
 	private void replaceFailedRuleErrorTypeOperator(AOperatorPredicate node, final RuleOperation rule) {
-		PExpression pExpression = node.getIdentifiers().get(0);
-		AIdentifierExpression id = (AIdentifierExpression) pExpression;
-		String name = id.getIdentifier().get(0).getText() + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
-		PExpression funcCall = getSetOfErrorMessagesByErrorType(name, node.getIdentifiers().get(1),
-				rule.getNumberOfErrorTypes());
-		node.replaceBy(new ANotEqualPredicate(funcCall, new AEmptySetExpression()));
+		String name = getNameWithReplace(rule) + RULE_COUNTER_EXAMPLE_VARIABLE_SUFFIX;
+		PExpression funcCall = getSetOfErrorMessagesByErrorType(name, node.getIdentifiers().get(1), rule);
+		if (funcCall != null) {
+			node.replaceBy(new ANotEqualPredicate(funcCall, new AEmptySetExpression()));
+		}
 	}
 
 	private void replacePredicateOperator(final AOperatorPredicate node, List<PExpression> copy,
 			final String stringValue) {
 		final List<PPredicate> predList = new ArrayList<>();
 		for (PExpression e : copy) {
-			predList.add(createPositionedNode(new AEqualPredicate(e, createStringExpression(stringValue)), e));
+			final String name = getNameWithReplace(allOperations.get(((AIdentifierExpression) e).getIdentifier().get(0).getText()));
+			predList.add(createPositionedNode(new AEqualPredicate(createIdentifier(name, e), createStringExpression(stringValue)), e));
 		}
 		node.replaceBy(createConjunction(predList));
 	}
@@ -738,15 +623,14 @@ public class RulesTransformation extends DepthFirstAdapter {
 
 	@Override
 	public void outAForLoopSubstitution(AForLoopSubstitution node) {
-		/*-
-		 * FOR x IN set DO sub END
-		 * or
-		 * FOR x,y IN set DO sub END
-		 * 
-		 */
+		// FOR x IN set DO sub END
+		// or
+		// FOR x,y IN set DO sub END
 		nestedForLoopCount--;
 		final String localSetVariableName = "$SET" + nestedForLoopCount;
 		final String localLoopCounter = "$c" + nestedForLoopCount;
+
+		final AIdentifierExpression setVariable = createIdentifier(localSetVariableName, node.getSet());
 
 		// G_Set := set
 		final PSubstitution assignSetVariable = new AAssignSubstitution(
@@ -754,7 +638,7 @@ public class RulesTransformation extends DepthFirstAdapter {
 				createExpressionList(node.getSet().clone()));
 		final PSubstitution assignCVariable = new AAssignSubstitution(
 				createExpressionList(createIdentifier(localLoopCounter)),
-				createExpressionList(new ACardExpression(createIdentifier(localSetVariableName, node.getSet()))));
+				createExpressionList(new ACardExpression(setVariable.clone())));
 
 		final AWhileSubstitution whileSub = createPositionedNode(new AWhileSubstitution(), node);
 		final List<PSubstitution> subList = new ArrayList<>();
@@ -762,14 +646,12 @@ public class RulesTransformation extends DepthFirstAdapter {
 		subList.add(assignCVariable);
 		subList.add(whileSub);
 		final AVarSubstitution varSub = createPositionedNode(
-				new AVarSubstitution(createExpressionList(createIdentifier(localSetVariableName, node.getSet()),
-						createIdentifier(localLoopCounter)), new ASequenceSubstitution(subList)),
+				new AVarSubstitution(createExpressionList(setVariable.clone(), createIdentifier(localLoopCounter)),
+						new ASequenceSubstitution(subList)),
 				node);
 
 		// WHILE set /= {}
-		final ANotEqualPredicate whileCon = new ANotEqualPredicate(
-				createIdentifier(localSetVariableName, node.getSet()), new AEmptySetExpression());
-		whileSub.setCondition(whileCon);
+		whileSub.setCondition(new ANotEqualPredicate(setVariable.clone(), new AEmptySetExpression()));
 		// INVARIANT btrue
 		whileSub.setInvariant(new ATruthPredicate());
 
@@ -779,48 +661,29 @@ public class RulesTransformation extends DepthFirstAdapter {
 		// VAR x IN ...
 		final AVarSubstitution varSub2 = new AVarSubstitution();
 		whileSub.setDoSubst(varSub2);
-		List<PExpression> varIdList = new ArrayList<>();
-		for (PExpression pExpression : node.getIdentifiers()) {
-			varIdList.add(pExpression.clone());
-		}
-		varSub2.setIdentifiers(varIdList);
+		final List<PExpression> varIdList = node.getIdentifiers();
+		varSub2.setIdentifiers(cloneAll(varIdList));
 
 		addChooseDefinition(iDefinitions);
-		PExpression chooseCall = callExternalFunction(CHOOSE, createIdentifier(localSetVariableName, node.getSet()));
-		PSubstitution assignSub;
+		PExpression chooseCall = callExternalFunction(CHOOSE, setVariable.clone());
+		final PSubstitution assignSub;
+		final PExpression element;
 		if (varIdList.size() >= 2) {
-			// <code> x,y :: {CHOOSE(set)}; </code>
-			List<PExpression> assignIdList = new ArrayList<>();
-			for (PExpression pExpression : node.getIdentifiers()) {
-				assignIdList.add(pExpression.clone());
-			}
-			assignSub = new ABecomesElementOfSubstitution(assignIdList,
+			// x,y :: {CHOOSE(set)}; G_Set := G_Set \ {(x,y)}
+			assignSub = new ABecomesElementOfSubstitution(cloneAll(varIdList),
 					new ASetExtensionExpression(createExpressionList(chooseCall)));
+			element = createNestedCouple(cloneAll(varIdList));
 		} else {
-			// <code> x := CHOOSE(set); </code>
-			assignSub = new AAssignSubstitution(createExpressionList(node.getIdentifiers().get(0).clone()),
+			// x := CHOOSE(set); G_Set := G_Set \ {x}
+			assignSub = new AAssignSubstitution(createExpressionList(varIdList.get(0).clone()),
 					createExpressionList(chooseCall));
+			element = varIdList.get(0).clone();
 		}
-
-		// <code> G_Set := G_Set \ {x} </code>
-		PExpression element;
-		if (varIdList.size() >= 2) {
-			List<PExpression> ids = new ArrayList<>();
-			for (PExpression pExpression : node.getIdentifiers()) {
-				ids.add(pExpression.clone());
-			}
-			element = createNestedCouple(ids);
-		} else {
-			element = node.getIdentifiers().get(0).clone();
-		}
-
-		// <code> G_Set \ {CHOOSE(G_Set)} </code>
-		PExpression rhs = new AMinusOrSetSubtractExpression(createIdentifier(localSetVariableName, node.getSet()),
+		PExpression rhs = new AMinusOrSetSubtractExpression(setVariable.clone(),
 				new ASetExtensionExpression(createExpressionList(element)));
 
 		PSubstitution assignSetVariable2 = new AAssignSubstitution(
-				createExpressionList(createIdentifier(localSetVariableName, node.getSet()),
-						createIdentifier(localLoopCounter)),
+				createExpressionList(setVariable.clone(), createIdentifier(localLoopCounter)),
 				createExpressionList(rhs, new AMinusOrSetSubtractExpression(createIdentifier(localLoopCounter),
 						createIntegerExpression(1))));
 
@@ -847,20 +710,6 @@ public class RulesTransformation extends DepthFirstAdapter {
 		}
 		node.replaceBy(newNode);
 	}
-
-	// @Override
-	// public void caseAMemberPredicate(AMemberPredicate node) {
-	// node.getLeft().apply(this);
-	// node.getRight().apply(this);
-	// if (node.getLeft() instanceof ARecordFieldExpression) {
-	// // rewrite r'a : S to {r'a} /\ S /= {} in order to prevent an
-	// // enumeration point
-	// AIntersectionExpression inter = new
-	// AIntersectionExpression(createSetOfPExpression(node.getLeft()),
-	// node.getRight());
-	// node.replaceBy(new ANotEqualPredicate(inter, new AEmptySetExpression()));
-	// }
-	// }
 
 	public PSubstitution createCounterExampleSubstitutions(final List<PExpression> identifiers,
 			final PPredicate wherePredicate, final PPredicate expectPredicate, final PExpression onSuccessMessage,
@@ -895,15 +744,14 @@ public class RulesTransformation extends DepthFirstAdapter {
 			varIdentifiers.add(createIdentifier(UNCHECKED_STRING));
 		}
 		var.setIdentifiers(varIdentifiers);
+
 		List<PSubstitution> subList = new ArrayList<>();
 		// if ON_SUCCESS clause exists (only RULE_FORALL): first assign allTuples without EXPECT clause
 		// else: directly assign RESULT_TUPLE (only RULE_FAIL)
-		{
-			AAssignSubstitution assign = new AAssignSubstitution();
-			assign.setLhsExpression(createExpressionList(createIdentifier(expectPredicate != null ? ALL_TUPLE : RESULT_TUPLE)));
-			assign.setRhsExpressions(createExpressionList(setWithoutExpect));
-			subList.add(assign);
-		}
+		subList.add(new AAssignSubstitution(
+				createExpressionList(createIdentifier(expectPredicate != null ? ALL_TUPLE : RESULT_TUPLE)),
+				createExpressionList(setWithoutExpect)
+		));
 		if (expectPredicate != null) {
 			final AComprehensionSetExpression setWithExpect = new AComprehensionSetExpression();
 			final List<PExpression> list = new ArrayList<>();
@@ -928,24 +776,15 @@ public class RulesTransformation extends DepthFirstAdapter {
 			subList.add(assign);
 		}
 		if (onSuccessMessage != null) {
-			final List<PExpression> list = new ArrayList<>();
-			final List<PExpression> list2 = new ArrayList<>();
-			for (PExpression id : identifiers) {
-				list.add(id.clone());
-				list2.add(id.clone());
-			}
+			// $OnSuccessStrings := {ids . ids : $AllTuple - $ResultTuple | message}
 			AMemberPredicate member = new AMemberPredicate(
-				list.size() > 1 ? new ACoupleExpression(list) : list.get(0),
-				new AMinusOrSetSubtractExpression(
-					createIdentifier(ALL_TUPLE),
-					createIdentifier(RESULT_TUPLE)
-				)
+					createTuple(identifiers),
+					new AMinusOrSetSubtractExpression(createIdentifier(ALL_TUPLE), createIdentifier(RESULT_TUPLE))
 			);
-
 			// don't use FORCE(.); successful applications can be infinitely many!
 			subList.add(new AAssignSubstitution(
-				createExpressionList(createIdentifier(ON_SUCCESS_STRINGS)),
-				createExpressionList(new AEventBComprehensionSetExpression(list2, onSuccessMessage, member))
+					createExpressionList(createIdentifier(ON_SUCCESS_STRINGS)),
+					createExpressionList(new AEventBComprehensionSetExpression(cloneAll(identifiers), onSuccessMessage, member))
 			));
 		}
 		if (uncheckedMessage != null) {
@@ -955,23 +794,14 @@ public class RulesTransformation extends DepthFirstAdapter {
 					createExpressionList(uncheckedMessage)
 			));
 		}
-		{
-			final List<PExpression> list = new ArrayList<>();
-			final List<PExpression> list2 = new ArrayList<>();
-			for (PExpression id : identifiers) {
-				list.add(id.clone());
-				list2.add(id.clone());
-			}
-			PExpression couple = list.size() > 1 ? new ACoupleExpression(list) : list.get(0);
-			AMemberPredicate member = new AMemberPredicate(couple, createIdentifier(RESULT_TUPLE));
-
-			// don't use FORCE here to allow infinitely many counter examples
-			// enumeration warnings are then handled by RuleResult in prob_java
-			subList.add(new AAssignSubstitution(
+		// $CounterexampleStrings := {ids . ids : $ResultTuple | message}
+		AMemberPredicate member = new AMemberPredicate(createTuple(identifiers), createIdentifier(RESULT_TUPLE));
+		// don't use FORCE here to allow infinitely many counter examples
+		// enumeration warnings are then handled by RuleResult in prob_java
+		subList.add(new AAssignSubstitution(
 				createExpressionList(createIdentifier(COUNTEREXAMPLE_STRINGS)),
-				createExpressionList(new AEventBComprehensionSetExpression(list2, counterExampleMessage, member))
-			));
-		}
+				createExpressionList(new AEventBComprehensionSetExpression(cloneAll(identifiers), counterExampleMessage, member))
+		));
 
 		PSubstitution counterExampleSubstitution = createCounterExampleSubstitution(errorType,
 				createIdentifier(COUNTEREXAMPLE_STRINGS), true);
@@ -1004,4 +834,12 @@ public class RulesTransformation extends DepthFirstAdapter {
 		node.replaceBy(newNode);
 	}
 
+	private static List<PExpression> cloneAll(List<PExpression> expressions) {
+		return expressions.stream().map(PExpression::clone).collect(Collectors.toList());
+	}
+
+	// x or (x,y,...) for the given identifiers
+	private static PExpression createTuple(List<PExpression> identifiers) {
+		return identifiers.size() > 1 ? new ACoupleExpression(cloneAll(identifiers)) : identifiers.get(0).clone();
+	}
 }

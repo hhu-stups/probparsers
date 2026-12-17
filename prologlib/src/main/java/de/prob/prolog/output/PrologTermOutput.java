@@ -111,8 +111,11 @@ public final class PrologTermOutput implements IPrologTermOutput {
 	}
 
 	private void writeEscapedString(String input) throws IOException {
-		for (int i = 0, len = input.length(); i < len; i++) {
-			final char c = input.charAt(i);
+		for (int i = 0, len = input.length(); i < len; ) {
+			// iterate over code points: a character outside the Basic Multilingual Plane (e.g., an emoji)
+			// must be written as one escape, not as two escaped surrogates
+			final int c = input.codePointAt(i);
+			i += Character.charCount(c);
 			switch (c) {
 				case '\n':
 					out.write('\\');
@@ -228,8 +231,11 @@ public final class PrologTermOutput implements IPrologTermOutput {
 	}
 
 	private void writeEscapedAtom(String input) throws IOException {
-		for (int i = 0, len = input.length(); i < len; i++) {
-			final char c = input.charAt(i);
+		for (int i = 0, len = input.length(); i < len; ) {
+			// iterate over code points: a character outside the Basic Multilingual Plane (e.g., an emoji)
+			// must be written as one escape, not as two escaped surrogates
+			final int c = input.codePointAt(i);
+			i += Character.charCount(c);
 			switch (c) {
 				case '\n':
 					out.write('\\');
@@ -476,9 +482,22 @@ public final class PrologTermOutput implements IPrologTermOutput {
 
 	@Override
 	public IPrologTermOutput printNumber(final double number) {
+		// these representations come from SWI/ECLiPSe
+		// SICStus does not support non-finite floats at all
+		String value;
+		if (Double.isNaN(number)) {
+			value = "1.5NaN";
+		} else if (number == Double.POSITIVE_INFINITY) {
+			value = "1.0Inf";
+		} else if (number == Double.NEGATIVE_INFINITY) {
+			value = "-1.0Inf";
+		} else {
+			value = Double.toString(number);
+		}
+
 		try {
 			printCommaIfNeeded();
-			out.write(Double.toString(number));
+			out.write(value);
 		} catch (IOException exc) {
 			throw new UncheckedIOException(exc);
 		}

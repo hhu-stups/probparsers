@@ -4,14 +4,17 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import de.be4.classicalb.core.parser.BParser;
 import de.be4.classicalb.core.parser.Definitions;
@@ -20,7 +23,6 @@ import de.be4.classicalb.core.parser.ParsingBehaviour;
 import de.be4.classicalb.core.parser.analysis.prolog.INodeIds;
 import de.be4.classicalb.core.parser.analysis.prolog.MachineReference;
 import de.be4.classicalb.core.parser.analysis.prolog.NodeFileNumbers;
-import de.be4.classicalb.core.parser.exceptions.BCompoundException;
 import de.be4.classicalb.core.parser.exceptions.BException;
 import de.be4.classicalb.core.parser.exceptions.CheckException;
 import de.be4.classicalb.core.parser.node.AIdentifierExpression;
@@ -43,11 +45,10 @@ public class RulesProject {
 	static final String COMPOSITION_MACHINE_NAME = "__RULES_MACHINE_Composition";
 	private ParsingBehaviour parsingBehaviour = new ParsingBehaviour();
 	private final List<BException> bExceptionList = new ArrayList<>();
-	private final LinkedHashMap<String, AbstractOperation> allOperations = new LinkedHashMap<>();
+	private final HashMap<String, AbstractOperation> allOperations = new LinkedHashMap<>();
 	protected final List<IModel> bModels = new ArrayList<>();
 	protected final INodeIds nodeIdAssignment = new NodeFileNumbers();
-	private final List<File> filesLoaded = new ArrayList<>(); // rules machine files
-														// and definitions files
+	private final List<File> filesLoaded = new ArrayList<>(); // rules machine files and definitions files
 	private final Map<String, String> constantStringValues = new HashMap<>();
 	private RulesMachineRunConfiguration rulesMachineRunConfiguration;
 	private final Map<String, String> operationReplacementMap = new HashMap<>();
@@ -57,39 +58,30 @@ public class RulesProject {
 	}
 
 	public void parseRulesMachines(String mainMachineAsString, String... referencedMachines) {
-		final IModel mainMachine = RulesParseUnit.parse(mainMachineAsString);
-		this.bModels.add(mainMachine);
-		if (mainMachine.hasError()) {
-			this.bExceptionList.addAll(mainMachine.getCompoundException().getBExceptions());
-		}
+		addModel(RulesParseUnit.parse(mainMachineAsString));
 		for (String referencedMachine : referencedMachines) {
-			final IModel machine = RulesParseUnit.parse(referencedMachine);
-			this.bModels.add(machine);
-			if (machine.hasError()) {
-				this.bExceptionList.addAll(machine.getCompoundException().getBExceptions());
-			}
+			addModel(RulesParseUnit.parse(referencedMachine));
 		}
 	}
 
 	public void parseProject(File mainFile) {
-		RulesParseUnit mainModel = RulesParseUnit.parse(mainFile, parsingBehaviour);
-		if (mainModel.hasError()) {
-			final BCompoundException compound = mainModel.getCompoundException();
-			this.bExceptionList.addAll(compound.getBExceptions());
-		}
-		bModels.add(mainModel);
+		final RulesParseUnit mainModel = RulesParseUnit.parse(mainFile, parsingBehaviour);
+		addModel(mainModel);
 		Deque<MachineReference> fifo = new LinkedList<>(mainModel.getMachineReferences());
 		while (!fifo.isEmpty()) {
 			final MachineReference modelReference = fifo.pollFirst();
 			if (isANewModel(modelReference)) {
-				File file = new File(modelReference.getPath());
-				final IModel bModel = RulesParseUnit.parse(file, parsingBehaviour);
-				if (bModel.hasError()) {
-					this.bExceptionList.addAll(bModel.getCompoundException().getBExceptions());
-				}
-				bModels.add(bModel);
+				final IModel bModel = RulesParseUnit.parse(new File(modelReference.getPath()), parsingBehaviour);
+				addModel(bModel);
 				fifo.addAll(bModel.getMachineReferences());
 			}
+		}
+	}
+
+	private void addModel(IModel model) {
+		bModels.add(model);
+		if (model.hasError()) {
+			this.bExceptionList.addAll(model.getCompoundException().getBExceptions());
 		}
 	}
 
@@ -108,18 +100,25 @@ public class RulesProject {
 
 	public Map<String, AbstractOperation> getOperationsMap() {
 		Map<String, AbstractOperation> result = new HashMap<>();
+		final Set<String> replacedOperations = new HashSet<>(this.operationReplacementMap.values());
 		for (Map.Entry<String, AbstractOperation> entry : this.allOperations.entrySet()) {
 			AbstractOperation op = entry.getValue();
-			if (!this.operationReplacementMap.containsValue(op.getOriginalName())) {
-				result.put(op.getName(), op);
+			if (!replacedOperations.contains(op.getOriginalName())) {
+				// resolve REPLACES chain
+				String name = op.getOriginalName();
+				for (int i = 0; operationReplacementMap.containsKey(name) && i < operationReplacementMap.size(); i++) {
+					name = operationReplacementMap.get(name);
+				}
+				result.put(name, op);
 			}
 		}
 		return result;
 	}
 
 	public Set<AbstractOperation> getOperationsWithNoSuccessor() {
-		Set<AbstractOperation> values = new HashSet<>(getOperationsMap().values());
-		for (AbstractOperation op : getOperationsMap().values()) {
+		final Collection<AbstractOperation> operations = getOperationsMap().values();
+		Set<AbstractOperation> values = new HashSet<>(operations);
+		for (AbstractOperation op : operations) {
 			values.removeAll(op.getTransitiveDependencies());
 		}
 		return values;
@@ -146,6 +145,9 @@ public class RulesProject {
 			}
 			Start otherStart = rulesParseUnit.getStart();
 			injector.injectMachine(otherStart);
+			/*for (CheckException e : injector.injectMachine(otherStart)) {
+				this.bExceptionList.add(new BException(rulesParseUnit.getPath(), e));
+			}*/
 		}
 		compositionMachine.setParsingBehaviour(this.parsingBehaviour);
 		bModels.add(compositionMachine);
@@ -179,12 +181,9 @@ public class RulesProject {
 	private List<String> getPromotesList() {
 		final List<String> promotesList = new ArrayList<>();
 		for (AbstractOperation abstractOperation : allOperations.values()) {
-			if (abstractOperation instanceof ComputationOperation || abstractOperation instanceof RuleOperation) {
-				if (abstractOperation.replacesOperation()) {
-					// replacement operations are not added here because the
-					// replaced operation will be added
-					continue;
-				}
+			// a replacing operation is promoted under the name of the replaced operation
+			if ((abstractOperation instanceof ComputationOperation || abstractOperation instanceof RuleOperation)
+					&& !abstractOperation.replacesOperation()) {
 				promotesList.add(abstractOperation.getOriginalName());
 			}
 		}
@@ -211,27 +210,39 @@ public class RulesProject {
 			final String replacedOperationName = entry.getValue();
 			AbstractOperation newOp = this.allOperations.get(newOpName);
 			AbstractOperation replacedOp = this.allOperations.get(replacedOperationName);
+			if (replacedOp == null) {
+				this.bExceptionList.add(new BException(newOp.getFileName(), new CheckException(
+						"Unknown operation '" + replacedOperationName + "' in REPLACES clause.", newOp.getReplacesIdentifier())));
+				continue;
+			}
+
+			String name = replacedOperationName;
+			for (int i = 0; name != null && i < operationReplacementMap.size(); i++) {
+				if (name.equals(newOpName)) {
+					this.bExceptionList.add(new BException(newOp.getFileName(), new CheckException(
+							"Cyclic replacement of operation '" + newOpName + "'.", newOp.getReplacesIdentifier())));
+					break;
+				}
+				name = operationReplacementMap.get(name);
+			}
 
 			if (newOp.getClass() != replacedOp.getClass()) {
 				this.bExceptionList.add(new BException(newOp.getFileName(),
 						new CheckException(String.format("Operation '%s' is an invalid replacement for operation '%s'.",
 								newOpName, replacedOperationName), newOp.getNameLiteral())));
-			} else {
-				if (replacedOp instanceof ComputationOperation) {
-					ComputationOperation oldComp = (ComputationOperation) replacedOp;
-					ComputationOperation newComp = (ComputationOperation) newOp;
-					Set<String> oldVariables = oldComp.getDefineVariables();
-					Set<String> newVariables = newComp.getDefineVariables();
-					if (!oldVariables.containsAll(newVariables) || !newVariables.containsAll(oldVariables)) {
-						this.bExceptionList
-								.add(new BException(newOp.getFileName(),
-										new CheckException(String.format(
-												"Operation '%s' is an invalid replacement for operation '%s'.",
-												newOpName, replacedOperationName), newOp.getNameLiteral())));
-					}
+			} else if (replacedOp instanceof ComputationOperation) {
+				ComputationOperation oldComp = (ComputationOperation) replacedOp;
+				ComputationOperation newComp = (ComputationOperation) newOp;
+				Set<String> oldVariables = oldComp.getDefineVariables();
+				Set<String> newVariables = newComp.getDefineVariables();
+				if (!oldVariables.containsAll(newVariables) || !newVariables.containsAll(oldVariables)) {
+					this.bExceptionList
+							.add(new BException(newOp.getFileName(),
+									new CheckException(String.format(
+											"Operation '%s' is an invalid replacement for operation '%s'.",
+											newOpName, replacedOperationName), newOp.getNameLiteral())));
 				}
 			}
-
 		}
 
 	}
@@ -265,8 +276,10 @@ public class RulesProject {
 
 	private void checkDependencies() {
 		for (AbstractOperation operation : allOperations.values()) {
-			checkDependsOnComputations(operation);
-			checkDependsOnRules(operation);
+			checkDependsOn(operation, operation.getDependsOnComputationList(), ComputationOperation.class,
+					"Identifier '%s' is not a COMPUTATION.");
+			checkDependsOn(operation, operation.getDependsOnRulesList(), RuleOperation.class,
+					"Operation '%s' is not a RULE operation.");
 			checkFunctionCalls(operation);
 		}
 	}
@@ -275,8 +288,7 @@ public class RulesProject {
 		boolean errorOccurred = false;
 		for (TIdentifierLiteral tIdentifierLiteral : abstractOperation.getFunctionCalls()) {
 			final String functionName = tIdentifierLiteral.getText();
-			if (!allOperations.containsKey(functionName)
-					|| !(allOperations.get(functionName) instanceof FunctionOperation)) {
+			if (!(allOperations.get(functionName) instanceof FunctionOperation)) {
 				this.bExceptionList.add(new BException(abstractOperation.getFileName(),
 						new CheckException("Unknown FUNCTION name '" + functionName + "'", tIdentifierLiteral)));
 				errorOccurred = true;
@@ -288,57 +300,26 @@ public class RulesProject {
 
 	}
 
-	private void checkDependsOnRules(AbstractOperation operation) {
+	// DEPENDS_ON_RULE / DEPENDS_ON_COMPUTATION: the operations must exist, have the expected type and be visible
+	private void checkDependsOn(AbstractOperation operation, List<AIdentifierExpression> dependencies,
+			Class<? extends AbstractOperation> expectedType, String wrongTypeMessage) {
 		boolean errorOccurred = false;
-		for (AIdentifierExpression aIdentifierExpression : operation.getDependsOnRulesList()) {
+		for (AIdentifierExpression aIdentifierExpression : dependencies) {
 			final String name = aIdentifierExpression.getIdentifier().get(0).getText();
-			if (allOperations.containsKey(name)) {
-				AbstractOperation abstractOperation = allOperations.get(name);
-				if (!(abstractOperation instanceof RuleOperation)) {
-					this.bExceptionList.add(new BException(operation.getFileName(), new CheckException(
-							"Operation '" + name + "' is not a RULE operation.", aIdentifierExpression)));
-					errorOccurred = true;
-				}
-			} else {
+			final AbstractOperation abstractOperation = allOperations.get(name);
+			if (abstractOperation == null) {
 				errorOccurred = true;
 				this.bExceptionList.add(new BException(operation.getFileName(),
 						new CheckException("Unknown operation: '" + name + "'.", aIdentifierExpression)));
-			}
-		}
-		if (!errorOccurred) {
-			checkVisibilityOfAIdentifierList(operation, operation.getDependsOnRulesList());
-		}
-	}
-
-	private void checkDependsOnComputations(AbstractOperation operation) {
-		boolean errorOccurred = false;
-		for (AIdentifierExpression aIdentifierExpression : operation.getDependsOnComputationList()) {
-			final String name = aIdentifierExpression.getIdentifier().get(0).getText();
-			if (allOperations.containsKey(name)) {
-				AbstractOperation abstractOperation = allOperations.get(name);
-				if (!(abstractOperation instanceof ComputationOperation)) {
-					this.bExceptionList.add(new BException(operation.getFileName(), new CheckException(
-							"Identifier '" + name + "' is not a COMPUTATION.", aIdentifierExpression)));
-					errorOccurred = true;
-				}
-			} else {
-				errorOccurred = true;
+			} else if (!expectedType.isInstance(abstractOperation)) {
 				this.bExceptionList.add(new BException(operation.getFileName(),
-						new CheckException("Unknown operation: '" + name + "'.", aIdentifierExpression)));
+						new CheckException(String.format(wrongTypeMessage, name), aIdentifierExpression)));
+				errorOccurred = true;
 			}
 		}
 		if (!errorOccurred) {
-			checkVisibilityOfAIdentifierList(operation, operation.getDependsOnComputationList());
+			checkVisibilityOfTIdentifierList(operation, getTIdentifierLiterals(dependencies));
 		}
-	}
-
-	private void checkVisibilityOfAIdentifierList(AbstractOperation operation,
-			List<AIdentifierExpression> dependencyList) {
-		List<TIdentifierLiteral> tidentifierList = new ArrayList<>();
-		for (AIdentifierExpression aIdentifier : dependencyList) {
-			tidentifierList.add(aIdentifier.getIdentifier().get(0));
-		}
-		checkVisibilityOfTIdentifierList(operation, tidentifierList);
 	}
 
 	private void checkVisibilityOfTIdentifierList(AbstractOperation operation,
@@ -361,29 +342,15 @@ public class RulesProject {
 		}
 	}
 
-	public List<AbstractOperation> sortOperations(Collection<AbstractOperation> values) {
-		Map<AbstractOperation, Set<AbstractOperation>> dependenciesMap = new HashMap<>();
-		for (AbstractOperation abstractOperation : values) {
-			if (!(abstractOperation instanceof FunctionOperation)) {
-				dependenciesMap.put(abstractOperation, new HashSet<>(abstractOperation.getTransitiveDependencies()));
-			}
-		}
-		List<AbstractOperation> resultList = new ArrayList<>();
-		List<AbstractOperation> todoList = new ArrayList<>(dependenciesMap.keySet());
-		while (!todoList.isEmpty()) {
-			for (AbstractOperation abstractOperation : new ArrayList<>(todoList)) {
-				final Set<AbstractOperation> deps = dependenciesMap.get(abstractOperation);
-				resultList.forEach(deps::remove);
-				if (deps.isEmpty()) {
-					resultList.add(abstractOperation);
-					todoList.remove(abstractOperation);
-				}
-			}
-		}
-		return resultList;
-	}
-
 	private void findImplicitDependenciesToComputations() {
+		// the definitions of all machines
+		final Map<String, Set<String>> definitionReads = new HashMap<>();
+		for (IModel model : bModels) {
+			final RulesMachineChecker checker = ((RulesParseUnit) model).getRulesMachineChecker();
+			if (checker != null) {
+				checker.getDefinitionReads().forEach(definitionReads::putIfAbsent);
+			}
+		}
 		Map<String, ComputationOperation> variableToComputation = new HashMap<>();
 		for (AbstractOperation operation : allOperations.values()) {
 			if (operation instanceof ComputationOperation && !operation.replacesOperation()) {
@@ -395,7 +362,9 @@ public class RulesProject {
 		}
 
 		for (AbstractOperation operation : allOperations.values()) {
-			final Set<String> readVariables = operation.getReadVariables();
+			final Set<String> directlyReadVariables = operation.getReadVariables();
+			final Set<String> readVariables = new HashSet<>();
+			directlyReadVariables.forEach(id -> addIdentifierAndDefinitionReads(id, definitionReads, readVariables));
 			readVariables.retainAll(variableToComputation.keySet());
 
 			Set<String> variablesInScope = new HashSet<>();
@@ -413,26 +382,36 @@ public class RulesProject {
 			}
 			readVariables.removeAll(variablesInScope);
 			if (!readVariables.isEmpty()) {
-				List<ComputationOperation> inferredDependenciesToComputations = new ArrayList<>();
-				for (String varName : readVariables) {
+				Set<ComputationOperation> inferredDependenciesToComputations = new LinkedHashSet<>();
+				final List<String> machineReferences = operation.getMachineReferencesAsString();
+				machineReferences.add(operation.getMachineName());
+				final List<String> sortedReadVariables = new ArrayList<>(readVariables);
+				Collections.sort(sortedReadVariables);
+				for (String varName : sortedReadVariables) {
 					ComputationOperation computationOperation = variableToComputation.get(varName);
 					inferredDependenciesToComputations.add(computationOperation);
-					List<String> machineReferences = operation.getMachineReferencesAsString();
-					machineReferences.add(operation.getMachineName());
-					if (!machineReferences.contains(computationOperation.getMachineName())) {
+					if (directlyReadVariables.contains(varName) && !machineReferences.contains(computationOperation.getMachineName())) {
 						this.bExceptionList.add(new BException(operation.getFileName(),
 								new CheckException(
 										"Missing reference to RULES_MACHINE '" + computationOperation.getMachineName()
 												+ "' in order to use variable '" + varName + "'.",
 										operation.getVariableReadByName(varName))));
 					}
-					operation.setImplicitComputationDependencies(inferredDependenciesToComputations);
 				}
+				operation.setImplicitComputationDependencies(new ArrayList<>(inferredDependenciesToComputations));
 			} else {
 				operation.setImplicitComputationDependencies(Collections.emptyList());
 			}
 		}
 
+	}
+
+	// adds the identifier and, if it is a definition, all identifiers used (transitively) by the definition
+	private static void addIdentifierAndDefinitionReads(String identifier, Map<String, Set<String>> definitionReads, Set<String> result) {
+		if (result.add(identifier)) {
+			definitionReads.getOrDefault(identifier, Collections.emptySet())
+					.forEach(used -> addIdentifierAndDefinitionReads(used, definitionReads, result));
+		}
 	}
 
 	private void checkIdentifiers() {
@@ -444,29 +423,38 @@ public class RulesProject {
 			 */
 			return;
 		}
-		Map<String, RulesParseUnit> map = new HashMap<>();
+		final Map<String, RulesParseUnit> map = getParseUnitsByName();
+		// Every machine is checked separately: an identifier is known in a machine if it is
+		// declared in the machine itself or in one of the machines it (transitively) references.
 		for (IModel model : bModels) {
-			RulesParseUnit parseUnit = (RulesParseUnit) model;
-			map.put(parseUnit.getMachineName(), parseUnit);
+			final RulesParseUnit parseUnit = (RulesParseUnit) model;
+			final Set<String> visited = new HashSet<>();
+			visited.add(parseUnit.getMachineName());
+			final Set<String> knownIdentifiers = checkIdentifiers(parseUnit, map, visited);
+			final Map<String, Set<Node>> unknownIdentifierMap = parseUnit.getRulesMachineChecker().getUnknownIdentifier();
+			final List<String> unknownIdentifiers = new ArrayList<>(unknownIdentifierMap.keySet());
+			unknownIdentifiers.removeAll(knownIdentifiers);
+			Collections.sort(unknownIdentifiers); // deterministic order of error messages
+			for (String name : unknownIdentifiers) {
+				final Node node = getFirstNode(unknownIdentifierMap.get(name));
+				this.bExceptionList.add(new BException(parseUnit.getPath(),
+						new CheckException("Unknown identifier '" + name + "'.", node)));
+			}
 		}
-		Set<String> knownIdentifiers = new HashSet<>();
-		Set<String> visited = new HashSet<>();
-		RulesParseUnit parseUnit = (RulesParseUnit) bModels.get(0);
-		visited.add(parseUnit.getMachineName());
+	}
+
+	// the node with the smallest source position (nodes without position last)
+	private static Node getFirstNode(Collection<Node> nodes) {
+		return Collections.min(nodes, Comparator.comparing(Node::getStartPos,
+				Comparator.nullsLast(Comparator.naturalOrder())));
+	}
+
+	private Map<String, RulesParseUnit> getParseUnitsByName() {
+		final Map<String, RulesParseUnit> map = new HashMap<>();
 		for (IModel model : bModels) {
-			knownIdentifiers.addAll(checkIdentifiers((RulesParseUnit) model, map, visited));
-			visited.clear();
+			map.put(model.getMachineName(), (RulesParseUnit) model);
 		}
-		RulesMachineChecker checker = parseUnit.getRulesMachineChecker();
-		Map<String, Set<Node>> unknownIdentifierMap = checker.getUnknownIdentifier();
-		Set<String> unknownIdentifiers = new HashSet<>(unknownIdentifierMap.keySet());
-		unknownIdentifiers.removeAll(knownIdentifiers);
-		for (String name : unknownIdentifiers) {
-			Set<Node> hashSet = unknownIdentifierMap.get(name);
-			Node node = hashSet.iterator().next();
-			this.bExceptionList.add(new BException(parseUnit.getPath(),
-					new CheckException("Unknown identifier '" + name + "'.", node)));
-		}
+		return map;
 	}
 
 	private Set<String> checkIdentifiers(RulesParseUnit parseUnit, Map<String, RulesParseUnit> map, Set<String> visited) {
@@ -491,11 +479,7 @@ public class RulesProject {
 		if (this.hasErrors()) {
 			return;
 		}
-		Map<String, RulesParseUnit> map = new HashMap<>();
-		for (IModel model : bModels) {
-			RulesParseUnit parseUnit = (RulesParseUnit) model;
-			map.put(parseUnit.getMachineName(), parseUnit);
-		}
+		final Map<String, RulesParseUnit> map = getParseUnitsByName();
 		for (IModel model : bModels) {
 			if (model instanceof RulesParseUnit) {
 				RulesParseUnit rulesParseUnit = (RulesParseUnit) model;
@@ -527,9 +511,7 @@ public class RulesProject {
 	private void findTransitiveDependencies() {
 		if (this.hasErrors())
 			return;
-		Deque<AbstractOperation> todoList = new LinkedList<>(allOperations.values());
-		while (!todoList.isEmpty()) {
-			AbstractOperation operation = todoList.poll();
+		for (AbstractOperation operation : allOperations.values()) {
 			if (operation.getTransitiveDependencies() == null) {
 				findTransitiveDependencies(operation, new ArrayList<>());
 			}
@@ -539,10 +521,8 @@ public class RulesProject {
 	private Set<AbstractOperation> findTransitiveDependencies(final AbstractOperation operation,
 			final List<AbstractOperation> ancestors) {
 		ancestors.add(operation);
-		List<TIdentifierLiteral> directDependencies = new ArrayList<>();
-		directDependencies
-				.addAll(convertAIdentifierListToTIdentifierLiteralList(operation.getDependsOnComputationList()));
-		directDependencies.addAll(convertAIdentifierListToTIdentifierLiteralList(operation.getDependsOnRulesList()));
+		List<TIdentifierLiteral> directDependencies = getTIdentifierLiterals(operation.getDependsOnComputationList());
+		directDependencies.addAll(getTIdentifierLiterals(operation.getDependsOnRulesList()));
 		directDependencies.addAll(operation.getImplicitDependenciesToComputations());
 		directDependencies.addAll(operation.getFunctionCalls());
 
@@ -569,33 +549,20 @@ public class RulesProject {
 		return new HashSet<>(transitiveDependenciesFound);
 	}
 
-	private List<TIdentifierLiteral> convertAIdentifierListToTIdentifierLiteralList(List<AIdentifierExpression> list) {
-		List<TIdentifierLiteral> result = new ArrayList<>();
-		for (AIdentifierExpression aIdentifier : list) {
-			result.add(aIdentifier.getIdentifier().get(0));
-		}
-		return result;
+	private static List<TIdentifierLiteral> getTIdentifierLiterals(List<AIdentifierExpression> list) {
+		return list.stream().map(id -> id.getIdentifier().get(0)).collect(Collectors.toList());
 	}
 
 	private boolean checkForCycles(AbstractOperation operation, List<TIdentifierLiteral> directDependencies,
 			List<AbstractOperation> ancestors) {
-		List<String> ancestorsNames = new ArrayList<>();
-		for (AbstractOperation op : ancestors) {
-			String opName = op.getOriginalName();
-			ancestorsNames.add(opName);
-		}
+		List<String> ancestorsNames = ancestors.stream().map(AbstractOperation::getOriginalName).collect(Collectors.toList());
 		for (TIdentifierLiteral id : directDependencies) {
 			final String opName = id.getText();
 			if (ancestorsNames.contains(opName)) {
-				StringBuilder sb = new StringBuilder();
-				for (int index = ancestorsNames.indexOf(opName); index < ancestors.size(); index++) {
-					final String name = ancestors.get(index).getOriginalName();
-					sb.append(name);
-					sb.append(" -> ");
-				}
-				sb.append(opName);
+				final String cycle = String.join(" -> ", ancestorsNames.subList(ancestorsNames.indexOf(opName), ancestorsNames.size()))
+						+ " -> " + opName;
 				this.bExceptionList.add(new BException(operation.getFileName(),
-						new CheckException("Cyclic dependencies between operations: " + sb, id)));
+						new CheckException("Cyclic dependencies between operations: " + cycle, id)));
 
 				return true;
 			}
@@ -608,12 +575,7 @@ public class RulesProject {
 	}
 
 	protected boolean isANewModel(MachineReference reference) {
-		for (IModel iModel : bModels) {
-			if (iModel.getMachineName().equals(reference.getName())) {
-				return false;
-			}
-		}
-		return true;
+		return bModels.stream().noneMatch(model -> model.getMachineName().equals(reference.getName()));
 	}
 
 	public List<IModel> getBModels() {

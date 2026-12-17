@@ -1,20 +1,17 @@
 package de.be4.classicalb.core.parser.rules;
 
 import java.io.File;
-import java.io.IOException;
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-
-import javax.xml.parsers.ParserConfigurationException;
-import javax.xml.parsers.SAXParser;
-import javax.xml.parsers.SAXParserFactory;
+import java.util.stream.Collectors;
 
 import de.be4.classicalb.core.parser.analysis.DepthFirstAdapter;
 import de.be4.classicalb.core.parser.analysis.prolog.MachineReference;
@@ -24,11 +21,7 @@ import de.be4.classicalb.core.parser.exceptions.CheckException;
 import de.be4.classicalb.core.parser.grammars.RulesGrammar;
 import de.be4.classicalb.core.parser.node.*;
 import de.be4.classicalb.core.parser.util.Utils;
-
-import org.xml.sax.InputSource;
-import org.xml.sax.SAXException;
-import org.xml.sax.SAXParseException;
-import org.xml.sax.helpers.DefaultHandler;
+import de.hhu.stups.sablecc.patch.PositionedNode;
 
 import static de.be4.classicalb.core.parser.util.ASTBuilder.createIdentifier;
 
@@ -38,11 +31,12 @@ import static de.be4.classicalb.core.parser.util.ASTBuilder.createIdentifier;
 public class RulesMachineChecker extends DepthFirstAdapter {
 	private String machineName;
 	private final File file;
-	private final Map<ARuleOperation, RuleOperation> rulesMap = new HashMap<>();
-	private final Map<AComputationOperation, ComputationOperation> computationMap = new HashMap<>();
-	private final Map<AFunctionOperation, FunctionOperation> functionMap = new HashMap<>();
+	private final Map<ARuleOperation, RuleOperation> rulesMap = new LinkedHashMap<>();
+	private final Map<AComputationOperation, ComputationOperation> computationMap = new LinkedHashMap<>();
+	private final Map<AFunctionOperation, FunctionOperation> functionMap = new LinkedHashMap<>();
+	private final List<AbstractOperation> operations = new ArrayList<>();
 	private final List<CheckException> errorList = new ArrayList<>();
-	private final Set<AIdentifierExpression> referencedRuleOperations = new HashSet<>();
+	private final Set<AIdentifierExpression> referencedRuleOperations = new LinkedHashSet<>();
 
 	// this list is used to track if certain nodes appear inside of a loop (i.e.
 	// AForLoopSubstitution or AWhileSubstitution)
@@ -51,6 +45,8 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	private final KnownIdentifier knownIdentifier = new KnownIdentifier();
 	private final LocalIdentifierScope identifierScope = new LocalIdentifierScope();
 	private final Set<String> definitions = new HashSet<>();
+	private final Map<String, Set<String>> definitionReads = new HashMap<>();
+	private Set<String> currentDefinitionReads;
 	private final Map<String, Set<Node>> readIdentifier = new HashMap<>();
 	private final List<MachineReference> machineReferences;
 
@@ -70,13 +66,8 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	public void runChecks() throws BCompoundException {
 		start.apply(this);
 		if (!errorList.isEmpty()) {
-			final List<BException> bExceptionList = new ArrayList<>();
-			final String filePath = file == null ? null : file.getPath();
-			for (CheckException checkException : errorList) {
-				final BException bException = new BException(filePath, checkException);
-				bExceptionList.add(bException);
-			}
-			throw new BCompoundException(bExceptionList);
+			throw new BCompoundException(errorList.stream()
+					.map(e -> new BException(getFilePath(), e)).collect(Collectors.toList()));
 		}
 	}
 
@@ -84,8 +75,12 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 		return this.file;
 	}
 
+	private String getFilePath() {
+		return this.file == null ? null : this.file.getPath();
+	}
+
 	public Set<RuleOperation> getRuleOperations() {
-		return new HashSet<>(this.rulesMap.values());
+		return new LinkedHashSet<>(this.rulesMap.values());
 	}
 
 	public TIdentifierLiteral getNameLiteral() {
@@ -93,15 +88,11 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	}
 
 	public Set<AIdentifierExpression> getReferencedRuleOperations() {
-		return new HashSet<>(this.referencedRuleOperations);
+		return new LinkedHashSet<>(this.referencedRuleOperations);
 	}
 
 	public List<AbstractOperation> getOperations() {
-		List<AbstractOperation> list = new ArrayList<>();
-		list.addAll(rulesMap.values());
-		list.addAll(computationMap.values());
-		list.addAll(functionMap.values());
-		return list;
+		return new ArrayList<>(this.operations);
 	}
 
 	public RuleOperation getRuleOperation(ARuleOperation aRuleOperation) {
@@ -113,7 +104,7 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	}
 
 	private boolean isNotInRule() {
-		return currentOperation == null || !(currentOperation instanceof RuleOperation);
+		return !(currentOperation instanceof RuleOperation);
 	}
 
 	public FunctionOperation getFunctionOperation(AFunctionOperation funcOp) {
@@ -130,11 +121,13 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 
 	public Map<String, Set<Node>> getUnknownIdentifier() {
 		Map<String, Set<Node>> result = new HashMap<>();
+		final Set<String> knownIdentifierNames = this.knownIdentifier.getKnownIdentifierNames();
+		final Set<String> functionOperationNames = this.getFunctionOperationNames();
 		for (Map.Entry<String, Set<Node>> entry : readIdentifier.entrySet()) {
 			String name = entry.getKey();
 			Set<Node> nodes = entry.getValue();
-			if (!this.knownIdentifier.getKnownIdentifierNames().contains(name) && !this.definitions.contains(name)
-					&& !this.getFunctionOperationNames().contains(name)) {
+			if (!knownIdentifierNames.contains(name) && !this.definitions.contains(name)
+					&& !functionOperationNames.contains(name)) {
 				result.put(name, nodes);
 			}
 		}
@@ -151,6 +144,10 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 
 	public Set<String> getDefinitionNames() {
 		return this.definitions;
+	}
+
+	public Map<String, Set<String>> getDefinitionReads() {
+		return this.definitionReads;
 	}
 
 	@Override
@@ -211,9 +208,8 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 
 	@Override
 	public void caseAEnumeratedSetSet(AEnumeratedSetSet node) {
-		List<TIdentifierLiteral> copy = new ArrayList<>(node.getIdentifier());
-		this.knownIdentifier.addKnownIdentifier(copy.get(0));
-		this.knownIdentifier.addKnownIdentifierList(new ArrayList<>(node.getElements()));
+		this.knownIdentifier.addKnownIdentifier(node.getIdentifier().get(0));
+		this.knownIdentifier.addKnownIdentifierList(node.getElements());
 	}
 
 	class OccurredAttributes {
@@ -248,10 +244,10 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 		occurredAttributes.add(name, pOperationAttribute);
 		switch (name) {
 		case RulesGrammar.DEPENDS_ON_RULE:
-			checkDependsOnRuleAttribute(pOperationAttribute, arguments);
+			currentOperation.addAllRuleDependencies(getIdentifierList(name, pOperationAttribute, arguments));
 			return;
 		case RulesGrammar.DEPENDS_ON_COMPUTATION:
-			checkDependsOnComputationAttribute(pOperationAttribute, arguments);
+			currentOperation.addAllComputationDependencies(getIdentifierList(name, pOperationAttribute, arguments));
 			return;
 		case RulesGrammar.RULEID:
 			checkRuleIdAttribute(pOperationAttribute, arguments);
@@ -274,6 +270,11 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	}
 
 	private void checkReplacesAttribute(POperationAttribute pOperationAttribute, List<PExpression> arguments) {
+		if (currentOperation instanceof FunctionOperation) {
+			errorList.add(new CheckException("REPLACES is not an attribute of a FUNCTION operation.",
+					pOperationAttribute));
+			return;
+		}
 		if (arguments.size() != 1 || !(arguments.get(0) instanceof AIdentifierExpression)) {
 			errorList.add(new CheckException("Expected exactly one identifier after REPLACES.", pOperationAttribute));
 			return;
@@ -349,32 +350,18 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 		}
 	}
 
-	private void checkDependsOnComputationAttribute(POperationAttribute pOperationAttribute,
+	private List<AIdentifierExpression> getIdentifierList(String attributeName, POperationAttribute pOperationAttribute,
 			List<PExpression> arguments) {
-		List<AIdentifierExpression> list = new ArrayList<>();
+		final List<AIdentifierExpression> list = new ArrayList<>();
 		for (PExpression pExpression : arguments) {
 			if (pExpression instanceof AIdentifierExpression) {
 				list.add((AIdentifierExpression) pExpression);
 			} else {
-				errorList.add(new CheckException("Expected a list of identifiers after DEPENDS_ON_COMPUTATION.",
+				errorList.add(new CheckException("Expected a list of identifiers after " + attributeName + ".",
 						pOperationAttribute));
 			}
 		}
-		currentOperation.addAllComputationDependencies(list);
-	}
-
-	private void checkDependsOnRuleAttribute(POperationAttribute pOperationAttribute,
-			List<PExpression> arguments) {
-		final List<AIdentifierExpression> list = new ArrayList<>();
-		for (final PExpression pExpression : arguments) {
-			if (pExpression instanceof AIdentifierExpression) {
-				list.add((AIdentifierExpression) pExpression);
-			} else {
-				errorList.add(new CheckException("Expected a list of identifiers after DEPENDS_ON_RULE.",
-						pOperationAttribute));
-			}
-		}
-		currentOperation.addAllRuleDependencies(list);
+		return list;
 	}
 
 	private void checkOperationPredicateAttribute(OccurredAttributes occurredAttributes,
@@ -416,24 +403,16 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 		predicate.apply(this);
 	}
 
-	private boolean containsRule(String name) {
-		for (RuleOperation rule : this.rulesMap.values()) {
-			if (name.equals(rule.getOriginalName())) {
-				return true;
-			}
-		}
-		return false;
-	}
-
 	@Override
 	public void caseARuleOperation(ARuleOperation node) {
-		currentOperation = new RuleOperation(node.getRuleName(), this.file == null ? null : this.file.getPath(), this.machineName, machineReferences);
-		if (containsRule(currentOperation.getOriginalName())) {
-			errorList.add(new CheckException("Duplicate operation name '" + currentOperation.getOriginalName() + "'.",
+		final RuleOperation ruleOp = new RuleOperation(node.getRuleName(), getFilePath(), this.machineName, machineReferences);
+		currentOperation = ruleOp;
+		if (rulesMap.values().stream().anyMatch(rule -> rule.getOriginalName().equals(ruleOp.getOriginalName()))) {
+			errorList.add(new CheckException("Duplicate operation name '" + ruleOp.getOriginalName() + "'.",
 					node.getRuleName()));
 		}
-		RuleOperation ruleOp = (RuleOperation) currentOperation;
 		rulesMap.put(node, ruleOp);
+		operations.add(ruleOp);
 		visitOperationAttributes(node.getAttributes());
 		node.getRuleBody().apply(this);
 		checkAllErrorTypesImplemented(ruleOp);
@@ -453,8 +432,9 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 
 	@Override
 	public void caseAComputationOperation(AComputationOperation node) {
-		currentOperation = new ComputationOperation(node.getName(), this.file == null ? null : this.file.getPath(), this.machineName, machineReferences);
+		currentOperation = new ComputationOperation(node.getName(), getFilePath(), this.machineName, machineReferences);
 		computationMap.put(node, (ComputationOperation) currentOperation);
+		operations.add(currentOperation);
 		visitOperationAttributes(node.getAttributes());
 		node.getBody().apply(this);
 		currentOperation = null;
@@ -462,8 +442,9 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 
 	@Override
 	public void caseAFunctionOperation(AFunctionOperation node) {
-		currentOperation = new FunctionOperation(node.getName(), this.file == null ? null : this.file.getPath(), this.machineName, machineReferences);
+		currentOperation = new FunctionOperation(node.getName(), getFilePath(), this.machineName, machineReferences);
 		functionMap.put(node, (FunctionOperation) currentOperation);
+		operations.add(currentOperation);
 
 		this.identifierScope.createNewScope(new ArrayList<>(node.getParameters()));
 		this.identifierScope.createNewScope(new ArrayList<>(node.getReturnValues()), true);
@@ -475,9 +456,8 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 
 	@Override
 	public void outADefineSubstitution(ADefineSubstitution node) {
-		// the newly defined variable should not be used in the TYPE or the
-		// VALUE section
-		if (currentOperation != null && currentOperation instanceof ComputationOperation) {
+		// the newly defined variable should not be used in the TYPE or the VALUE section
+		if (currentOperation instanceof ComputationOperation) {
 			ComputationOperation computationOperation = (ComputationOperation) currentOperation;
 			try {
 				computationOperation.addDefineVariable(node.getName());
@@ -485,25 +465,20 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 			} catch (CheckException e) {
 				this.errorList.add(e);
 			}
+		} else {
+			this.errorList.add(new CheckException("A DEFINE substitution is only allowed in a COMPUTATION operation.", node));
 		}
 
 		// the DEFINE block should not appear within a loop substitution
 		if (!this.loopNodes.isEmpty()) {
-			this.errorList
-					.add(new CheckException("A DEFINE substitution must not be contained in a loop substitution.", node));
+			this.errorList.add(new CheckException("A DEFINE substitution must not be contained in a loop substitution.", node));
 		}
 	}
 
 	@Override
 	public void caseAVarSubstitution(AVarSubstitution node) {
-		Set<String> variables = new HashSet<>();
-		List<PExpression> identifiers = node.getIdentifiers();
-		for (PExpression e : identifiers) {
-			if (e instanceof AIdentifierExpression) {
-				AIdentifierExpression id = (AIdentifierExpression) e;
-				String name = id.getIdentifier().get(0).getText();
-				variables.add(name);
-			} else {
+		for (PExpression e : node.getIdentifiers()) {
+			if (!(e instanceof AIdentifierExpression)) {
 				errorList.add(new CheckException("There must be a list of identifiers in VAR substitution.", node));
 			}
 		}
@@ -535,8 +510,7 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 			this.errorList.add(new CheckException("The number of arguments (" + (parameters.size() - 1)
 					+ ") does not match the number of placeholders (" + count + ") in the string.", node));
 		}
-		List<PExpression> identifiers = node.getIdentifiers();
-		for (PExpression pExpression : identifiers) {
+		for (PExpression pExpression : parameters) {
 			pExpression.apply(this);
 		}
 	}
@@ -552,23 +526,15 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 				return left + right;
 			}
 		} else if (param instanceof AStringExpression) {
-			AStringExpression string = (AStringExpression) param;
-			String content = string.getContent().getText();
-			String subString = "~w";
-			return countOccurrences(content, subString);
+			// number of occurrences of ~w
+			final String content = ((AStringExpression) param).getContent().getText();
+			return (content.length() - content.replace("~w", "").length()) / 2;
 		} else {
 			return null;
 		}
-
 	}
 
-	private int countOccurrences(String content, String subString) {
-		int subStringLength = subString.length();
-		return (content.length() - content.replace(subString, "").length()) / subStringLength;
-	}
-
-	private void checkGetRuleCounterExamplesOperator(AOperatorExpression node,
-			List<PExpression> parameters) {
+	private void checkGetRuleCounterExamplesOperator(AOperatorExpression node, List<PExpression> parameters) {
 		// the grammar ensures at least one argument
 		if (parameters.size() > 2) {
 			this.errorList.add(new CheckException("Invalid number of arguments. Expected one or two arguments.", node));
@@ -579,17 +545,23 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 					new CheckException("The first argument of GET_RULE_COUNTEREXAMPLES must be an identifier.", node));
 			return;
 		}
+		if (parameters.size() > 1) {
+			PExpression secondArg = node.getIdentifiers().get(1);
+			if (!(secondArg instanceof AIntegerExpression)) {
+				this.errorList.add(new CheckException(
+						"The second argument of GET_RULE_COUNTEREXAMPLES must be an integer literal.", node));
+				return;
+			}
+		}
 		this.referencedRuleOperations.add((AIdentifierExpression) pExpression);
 	}
 
 	@Override
-	public void inAAssignSubstitution(AAssignSubstitution node) {
-		List<PExpression> righthand = new ArrayList<>(node.getRhsExpressions());
-		for (PExpression pExpression : righthand) {
+	public void caseAAssignSubstitution(AAssignSubstitution node) {
+		for (PExpression pExpression : node.getRhsExpressions()) {
 			pExpression.apply(this);
 		}
-		List<PExpression> copy = new ArrayList<>(node.getLhsExpression());
-		checkThatIdentifiersAreLocalVariables(copy);
+		checkThatIdentifiersAreLocalVariables(node.getLhsExpression());
 	}
 
 	@Override
@@ -598,8 +570,7 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 		if (opNameList.size() > 1) {
 			errorList.add(new CheckException("Renaming of operation names is not allowed.", node));
 		}
-		List<PExpression> copy = new ArrayList<>(node.getResultIdentifiers());
-		checkThatIdentifiersAreLocalVariables(copy);
+		checkThatIdentifiersAreLocalVariables(node.getResultIdentifiers());
 		if (currentOperation != null) {
 			currentOperation.addFunctionCall(opNameList.get(0));
 		}
@@ -624,30 +595,51 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 
 	@Override
 	public void caseAIdentifierExpression(AIdentifierExpression node) {
-		List<TIdentifierLiteral> copy = new ArrayList<>(node.getIdentifier());
-		if (copy.size() > 1) {
+		if (node.getIdentifier().size() > 1) {
 			this.errorList.add(new CheckException("Identifier renaming is not allowed in a RULES_MACHINE.", node));
 		}
-		final String name = copy.get(0).getText();
-		if (currentOperation != null) {
-			currentOperation.addReadVariable(node);
-		}
+		final String name = node.getIdentifier().get(0).getText();
 		if (!this.identifierScope.contains(name)) {
+			// only global identifiers can refer to variables defined by a COMPUTATION;
+			// locally bound identifiers (quantifiers, VAR, FOR, parameters, ...) shadow them
+			if (currentOperation != null) {
+				currentOperation.addReadVariable(node);
+			}
+			if (currentDefinitionReads != null) {
+				currentDefinitionReads.add(name);
+			}
 			addReadIdentifier(node);
 		}
 	}
 
-	private void addReadIdentifier(AIdentifierExpression node) {
-		List<TIdentifierLiteral> list = node.getIdentifier();
-		String name = list.get(0).getText();
-		if (this.readIdentifier.containsKey(name)) {
-			Set<Node> hashSet = readIdentifier.get(name);
-			hashSet.add(node);
-		} else {
-			Set<Node> hashSet = new HashSet<>();
-			hashSet.add(node);
-			readIdentifier.put(name, hashSet);
+	// calls of definitions of this machine (definitions of referenced machines are parsed as identifiers);
+	// the variables used by the definition are resolved in RulesProject
+	@Override
+	public void inADefinitionExpression(ADefinitionExpression node) {
+		addDefinitionCall(node.getDefLiteral().getText(), node);
+	}
+
+	@Override
+	public void inADefinitionPredicate(ADefinitionPredicate node) {
+		addDefinitionCall(node.getDefLiteral().getText(), node);
+	}
+
+	@Override
+	public void inADefinitionSubstitution(ADefinitionSubstitution node) {
+		addDefinitionCall(node.getDefLiteral().getText(), node);
+	}
+
+	private void addDefinitionCall(String name, PositionedNode node) {
+		if (currentOperation != null) {
+			currentOperation.addReadVariable(createIdentifier(name, node));
 		}
+		if (currentDefinitionReads != null) {
+			currentDefinitionReads.add(name);
+		}
+	}
+
+	private void addReadIdentifier(AIdentifierExpression node) {
+		readIdentifier.computeIfAbsent(node.getIdentifier().get(0).getText(), k -> new HashSet<>()).add(node);
 	}
 
 	@Override
@@ -656,113 +648,61 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 		final String operatorName = node.getName().getText();
 		switch (operatorName) {
 		case RulesGrammar.SUCCEEDED_RULE:
-			checkSucceededRuleOperator(node, arguments);
+		case RulesGrammar.FAILED_RULE:
+		case RulesGrammar.NOT_CHECKED_RULE:
+		case RulesGrammar.DISABLED_RULE:
+			checkRuleListOperator(node, operatorName, arguments);
 			return;
 		case RulesGrammar.SUCCEEDED_RULE_ERROR_TYPE:
-			checkSucceededRuleErrorTypeOperator(node, arguments);
-			return;
-		case RulesGrammar.FAILED_RULE:
-			checkFailedRuleOperator(node, arguments);
+		case RulesGrammar.FAILED_RULE_ERROR_TYPE:
+			checkRuleErrorTypeOperator(operatorName, node, arguments);
 			return;
 		case RulesGrammar.FAILED_RULE_ALL_ERROR_TYPES:
 			checkFailedRuleAllErrorTypesOperator(node, arguments);
-			return;
-		case RulesGrammar.FAILED_RULE_ERROR_TYPE:
-			checkFailedRuleErrorTypeOperator(node, arguments);
-			return;
-		case RulesGrammar.NOT_CHECKED_RULE:
-			checkNotCheckedRuleOperator(node, arguments);
-			return;
-		case RulesGrammar.DISABLED_RULE:
-			checkDisabledRuleOperator(node, arguments);
 			return;
 		default:
 			throw new AssertionError("Unsupported predicate operator: " + operatorName);
 		}
 	}
 
-	private void checkDisabledRuleOperator(AOperatorPredicate node, final List<PExpression> arguments) {
-		if (arguments.size() != 1 && !(arguments.get(0) instanceof AIdentifierExpression)) {
-			this.errorList.add(new CheckException(
-					"The DISABLED_RULE predicate operator expects exactly one rule identifier.", node));
-			return;
-		}
-		this.referencedRuleOperations.add((AIdentifierExpression) arguments.get(0));
-	}
-
-	private void checkNotCheckedRuleOperator(AOperatorPredicate node, final List<PExpression> arguments) {
-		if (arguments.size() != 1 && !(arguments.get(0) instanceof AIdentifierExpression)) {
-			this.errorList.add(new CheckException(
-					"The NOT_CHECKED_RULE predicate operator expects exactly one rule identifier.", node));
-			return;
-		}
-		this.referencedRuleOperations.add((AIdentifierExpression) arguments.get(0));
-	}
-
-	private void checkFailedRuleErrorTypeOperator(AOperatorPredicate node, final List<PExpression> arguments) {
+	private void checkRuleErrorTypeOperator(String operator, AOperatorPredicate node, final List<PExpression> arguments) {
 		if (arguments.size() != 2) {
 			this.errorList.add(new CheckException(
-					"The FAILED_RULE_ERROR_TYPE predicate operator expects exactly two arguments.", node));
+					"The " + operator + " predicate operator expects exactly two arguments.", node));
 			return;
 		}
 		PExpression pExpression = node.getIdentifiers().get(0);
 		if (!(pExpression instanceof AIdentifierExpression)) {
 			this.errorList.add(
-					new CheckException("The first argument of FAILED_RULE_ERROR_TYPE must be an identifier.", node));
+					new CheckException("The first argument of " + operator + " must be an identifier.", node));
 			return;
 		}
 		PExpression secondArg = node.getIdentifiers().get(1);
 		if (!(secondArg instanceof AIntegerExpression)) {
 			this.errorList.add(new CheckException(
-					"The second argument of FAILED_RULE_ERROR_TYPE must be an integer literal.", node));
+					"The second argument of " + operator + " must be an integer literal.", node));
 			return;
 		}
 		this.referencedRuleOperations.add((AIdentifierExpression) arguments.get(0));
+	}
+
+	private void checkRuleListOperator(AOperatorPredicate node, final String operatorName, final List<PExpression> arguments) {
+		for (PExpression argument : arguments) {
+			if (!(argument instanceof AIdentifierExpression)) {
+				this.errorList.add(new CheckException(
+						"The " + operatorName + " predicate operator expects a list of rule identifiers.", node));
+				return;
+			}
+		}
+		for (PExpression argument : arguments) {
+			this.referencedRuleOperations.add((AIdentifierExpression) argument);
+		}
 	}
 
 	private void checkFailedRuleAllErrorTypesOperator(AOperatorPredicate node, final List<PExpression> arguments) {
-		if (arguments.size() != 1 && !(arguments.get(0) instanceof AIdentifierExpression)) {
-			this.errorList.add(new CheckException(
-					"The FAILED_RULE_ALL_ERROR_TYPES predicate operator expects exactly one rule identifier.", node));
-			return;
-		}
-		this.referencedRuleOperations.add((AIdentifierExpression) arguments.get(0));
-	}
-
-	private void checkFailedRuleOperator(AOperatorPredicate node, final List<PExpression> arguments) {
-		if (arguments.size() != 1 && !(arguments.get(0) instanceof AIdentifierExpression)) {
-			this.errorList.add(new CheckException(
-					"The FAILED_RULE predicate operator expects exactly one rule identifier.", node));
-			return;
-		}
-		this.referencedRuleOperations.add((AIdentifierExpression) arguments.get(0));
-	}
-
-	private void checkSucceededRuleOperator(AOperatorPredicate node, final List<PExpression> arguments) {
 		if (arguments.size() != 1 || !(arguments.get(0) instanceof AIdentifierExpression)) {
 			this.errorList.add(new CheckException(
-					"The SUCCEEDED_RULE predicate operator expects exactly one rule identifier.", node));
-			return;
-		}
-		this.referencedRuleOperations.add((AIdentifierExpression) arguments.get(0));
-	}
-
-	private void checkSucceededRuleErrorTypeOperator(AOperatorPredicate node, final List<PExpression> arguments) {
-		if (arguments.size() != 2) {
-			this.errorList.add(new CheckException(
-					"The SUCCEEDED_RULE_ERROR_TYPE predicate operator expects exactly two arguments.", node));
-			return;
-		}
-		PExpression pExpression = node.getIdentifiers().get(0);
-		if (!(pExpression instanceof AIdentifierExpression)) {
-			this.errorList.add(
-					new CheckException("The first argument of SUCCEEDED_RULE_ERROR_TYPE must be an identifier.", node));
-			return;
-		}
-		PExpression secondArg = node.getIdentifiers().get(1);
-		if (!(secondArg instanceof AIntegerExpression)) {
-			this.errorList.add(new CheckException(
-					"The second argument of SUCCEEDED_RULE_ERROR_TYPE must be an integer value.", node));
+					"The FAILED_RULE_ALL_ERROR_TYPES predicate operator expects exactly one rule identifier.", node));
 			return;
 		}
 		this.referencedRuleOperations.add((AIdentifierExpression) arguments.get(0));
@@ -816,6 +756,10 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 			node.getOnSuccess().apply(this);
 		node.getMessage().apply(this);
 		this.identifierScope.removeScope();
+		if (node.getUnchecked() != null) {
+			// the UNCHECKED message is evaluated once outside the set comprehension, i.e. the RULE_FORALL identifiers are not in scope
+			node.getUnchecked().apply(this);
+		}
 		checkErrorType(node.getErrorType());
 	}
 
@@ -841,14 +785,7 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	}
 
 	private void addImplementedErrorType(RuleOperation ruleOp, int errorType) {
-		if (implementedErrorTypes.containsKey(ruleOp)) {
-			Set<Integer> set = implementedErrorTypes.get(ruleOp);
-			set.add(errorType);
-		} else {
-			Set<Integer> set = new HashSet<>();
-			set.add(errorType);
-			implementedErrorTypes.put(ruleOp, set);
-		}
+		implementedErrorTypes.computeIfAbsent(ruleOp, k -> new HashSet<>()).add(errorType);
 	}
 
 	@Override
@@ -866,224 +803,128 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	public void caseAForLoopSubstitution(AForLoopSubstitution node) {
 		loopNodes.add(node);
 		node.getSet().apply(this);
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getDoSubst().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getDoSubst());
 		loopNodes.remove(node);
 	}
 
 	@Override
 	public void caseALetSubstitution(ALetSubstitution node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicate().apply(this);
-		node.getSubstitution().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicate(), node.getSubstitution());
 	}
 
 	@Override
 	public void caseALetPredicatePredicate(ALetPredicatePredicate node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getAssignment().apply(this);
-		node.getPred().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getAssignment(), node.getPred());
 	}
 
 	@Override
 	public void caseALetExpressionExpression(ALetExpressionExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getAssignment().apply(this);
-		node.getExpr().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getAssignment(), node.getExpr());
 	}
 
 	@Override
 	public void caseAGeneralProductExpression(AGeneralProductExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates(), node.getExpression());
 	}
 
 	@Override
 	public void caseAGeneralSumExpression(AGeneralSumExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates(), node.getExpression());
 	}
 
 	@Override
 	public void caseAQuantifiedIntersectionExpression(AQuantifiedIntersectionExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates(), node.getExpression());
 	}
 
 	@Override
 	public void caseASymbolicQuantifiedUnionExpression(ASymbolicQuantifiedUnionExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates(), node.getExpression());
 	}
 
 	@Override
 	public void caseAQuantifiedUnionExpression(AQuantifiedUnionExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates(), node.getExpression());
 	}
 
 	@Override
 	public void caseASymbolicComprehensionSetExpression(ASymbolicComprehensionSetExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates());
 	}
 
 	@Override
 	public void caseAComprehensionSetExpression(AComprehensionSetExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates());
 	}
 
 	@Override
 	public void caseASymbolicEventBComprehensionSetExpression(ASymbolicEventBComprehensionSetExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates(), node.getExpression());
 	}
 
 	@Override
 	public void caseAEventBComprehensionSetExpression(AEventBComprehensionSetExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicates().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicates(), node.getExpression());
 	}
 
 	@Override
 	public void caseASymbolicLambdaExpression(ASymbolicLambdaExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicate().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicate(), node.getExpression());
 	}
 
 	@Override
 	public void caseALambdaExpression(ALambdaExpression node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicate().apply(this);
-		node.getExpression().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicate(), node.getExpression());
 	}
 
 	@Override
 	public void caseAExistsPredicate(AExistsPredicate node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getPredicate().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getPredicate());
 	}
 
 	@Override
 	public void caseAForallPredicate(AForallPredicate node) {
-		this.identifierScope.createNewScope(new ArrayList<>(node.getIdentifiers()));
-		node.getImplication().apply(this);
-		this.identifierScope.removeScope();
+		visitInScope(node.getIdentifiers(), node.getImplication());
 	}
 
 	// definitions
 	@Override
 	public void caseAPredicateDefinitionDefinition(APredicateDefinitionDefinition node) {
-		final String name = node.getName().getText();
-		this.definitions.add(name);
-		this.identifierScope.createNewScope(new ArrayList<>(node.getParameters()));
-		node.getRhs().apply(this);
-		this.identifierScope.removeScope();
+		this.definitions.add(node.getName().getText());
+		visitDefinitionBody(node.getName().getText(), node.getParameters(), node.getRhs());
 	}
 
 	@Override
 	public void caseAExpressionDefinitionDefinition(AExpressionDefinitionDefinition node) {
-		final String name = node.getName().getText();
-		this.definitions.add(name);
-		if ("GOAL".equals(name)) {
-			errorList.add(new CheckException("The GOAL definition must be a predicate.", node));
-			return;
-		}
-		this.identifierScope.createNewScope(new ArrayList<>(node.getParameters()));
-		node.getRhs().apply(this);
-		this.identifierScope.removeScope();
+		checkNonPredicateDefinition(node, node.getName().getText(), node.getParameters(), node.getRhs());
 	}
 
 	@Override
 	public void caseASubstitutionDefinitionDefinition(ASubstitutionDefinitionDefinition node) {
-		final String name = node.getName().getText();
+		checkNonPredicateDefinition(node, node.getName().getText(), node.getParameters(), node.getRhs());
+	}
+
+	private void checkNonPredicateDefinition(PDefinition node, String name, List<PExpression> parameters, Node rhs) {
 		this.definitions.add(name);
-		if ("GOAL".equals(name)) {
+		if (RulesMachineRunConfiguration.GOAL.equals(name)) {
 			errorList.add(new CheckException("The GOAL definition must be a predicate.", node));
 			return;
 		}
-		this.identifierScope.createNewScope(new ArrayList<>(node.getParameters()));
-		node.getRhs().apply(this);
-		this.identifierScope.removeScope();
+		visitDefinitionBody(name, parameters, rhs);
 	}
 
-	@Override
-	public void caseADefinitionExpression(ADefinitionExpression node) {
-		node.getDefLiteral().apply(this);
-		final String defName = node.getDefLiteral().getText();
-		if ("READ_XML_FROM_STRING".equals(defName)) {
-			if (node.getParameters().size() != 1) {
-				errorList.add(new CheckException(
-						"The external function 'READ_XML_FROM_STRING' requires exactly one argument.", node));
-				return;
-			}
-			PExpression pExpression = node.getParameters().get(0);
-			if (pExpression instanceof AStringExpression) {
-				AStringExpression aStringExpr = (AStringExpression) pExpression;
-				TStringLiteral content = aStringExpr.getContent();
-				String text = content.getText();
-				int xmlStartIndex = text.indexOf("<?");
-				if (xmlStartIndex == -1) {
-					return;
-				}
-				String testString = text.substring(0, xmlStartIndex);
-				int numberOfNewLines = testString.length() - testString.replace("\n", "").length();
-				try {
-					InputSource inputSource = new InputSource(new StringReader(text.trim()));
-					SAXParserFactory factory = SAXParserFactory.newInstance();
-					SAXParser saxParser = factory.newSAXParser();
-					// Surprisingly, we need both of the following two lines in
-					// order to obtain all error messages in English.
-					Locale.setDefault(Locale.UK);
-					saxParser.setProperty("http://apache.org/xml/properties/locale", Locale.UK);
-					saxParser.parse(inputSource, new DefaultHandler());
-				} catch (SAXParseException e) {
-					final int line = content.getLine() + numberOfNewLines + e.getLineNumber() - 1;
-					final int column = (numberOfNewLines == 0 && e.getLineNumber() == 1)
-							? content.getPos() + e.getColumnNumber()
-							: e.getColumnNumber();
-					TStringLiteral dummy = new TStringLiteral("", line, column);
-					String message = e.getMessage();
-					errorList.add(new CheckException(message, dummy, e));
-				} catch (SAXException e) {
-					String message = e.getMessage();
-					errorList.add(new CheckException(message, aStringExpr, e));
-				} catch (ParserConfigurationException | IOException e) {
-					/*
-					 * We do nothing. The error is not handled by the parser but
-					 * will be handled by the ProB prolog kernel.
-					 */
-				}
+	private void visitDefinitionBody(String name, List<PExpression> parameters, Node rhs) {
+		currentDefinitionReads = definitionReads.computeIfAbsent(name, k -> new HashSet<>());
+		visitInScope(parameters, rhs);
+		currentDefinitionReads = null;
+	}
 
-			}
-
+	private void visitInScope(List<PExpression> identifiers, Node... children) {
+		this.identifierScope.createNewScope(new ArrayList<>(identifiers));
+		for (Node child : children) {
+			child.apply(this);
 		}
-		super.caseADefinitionExpression(node);
+		this.identifierScope.removeScope();
 	}
 
 	/*
@@ -1103,6 +944,26 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 	@Override
 	public void caseAUsesMachineClause(AUsesMachineClause node) {
 		errorList.add(new CheckException("The USES clause is not allowed in a RULES_MACHINE.", node));
+	}
+
+	@Override
+	public void caseAVariablesMachineClause(AVariablesMachineClause node) {
+		errorList.add(new CheckException("The VARIABLES clause is not allowed in a RULES_MACHINE.", node));
+	}
+
+	@Override
+	public void caseAConcreteVariablesMachineClause(AConcreteVariablesMachineClause node) {
+		errorList.add(new CheckException("The CONCRETE_VARIABLES clause is not allowed in a RULES_MACHINE.", node));
+	}
+
+	@Override
+	public void caseAInvariantMachineClause(AInvariantMachineClause node) {
+		errorList.add(new CheckException("The INVARIANT clause is not allowed in a RULES_MACHINE.", node));
+	}
+
+	@Override
+	public void caseAInitialisationMachineClause(AInitialisationMachineClause node) {
+		errorList.add(new CheckException("The INITIALISATION clause is not allowed in a RULES_MACHINE.", node));
 	}
 
 	@Override
@@ -1199,14 +1060,10 @@ public class RulesMachineChecker extends DepthFirstAdapter {
 		}
 
 		public boolean contains(String identifier, boolean checkAssignable) {
-			for (int i = localVariablesScope.size() - 1; i >= 0; i--) {
-				Scope scope = localVariablesScope.get(i);
+			for (Iterator<Scope> it = localVariablesScope.descendingIterator(); it.hasNext();) {
+				Scope scope = it.next();
 				if (scope.identifiers.contains(identifier)) {
-					if (checkAssignable) {
-						return scope.assignable;
-					} else {
-						return true;
-					}
+					return !checkAssignable || scope.assignable;
 				}
 			}
 			return false;

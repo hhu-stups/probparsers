@@ -57,6 +57,14 @@ public class EventBLexer extends Lexer {
 	));
 	private int lastEventClauseIndex;
 
+	/*
+	 * line of the comment that ended the last formula (-1 if none or if a
+	 * label or keyword followed since then), used to explain errors caused by
+	 * comments inside formulas
+	 */
+	private int commentEndedFormulaLine = -1;
+	private TFormula lastFormula = null;
+
 	public EventBLexer(final PushbackReader in) {
 		super(in);
 
@@ -65,11 +73,45 @@ public class EventBLexer extends Lexer {
 		inEvent = false;
 	}
 
+	/**
+	 * Adds a hint to "Unknown token" errors that follow a formula which was
+	 * ended by a comment, e.g. a comment in the middle of a multi-line formula.
+	 */
+	@Override
+	protected Token getToken() throws IOException, LexerException {
+		try {
+			return super.getToken();
+		} catch (final LexerException e) {
+			if (e instanceof EventBLexerException || commentEndedFormulaLine < 0) {
+				throw e;
+			}
+			final String message = e.getRealMsg();
+			final int textStart = message.indexOf(": ");
+			final String text = textStart >= 0 ? message.substring(textStart + 2) : null;
+			throw new EventBLexerException(null, message + getCommentHint(),
+					text, e.getLine(), e.getPos());
+		}
+	}
+
+	/**
+	 * @return a hint to append to error messages if the last formula was ended
+	 *         by a comment and no further structural element (label, keyword)
+	 *         followed, otherwise the empty string
+	 */
+	public String getCommentHint() {
+		if (commentEndedFormulaLine < 0) {
+			return "";
+		}
+		return " (the comment in line " + commentEndedFormulaLine
+				+ " ends the preceding formula: comments are only allowed after a complete formula, not inside it)";
+	}
+
 	@Override
 	protected void filter() throws IOException, EventBLexerException {
 		checkClauseOrders();
 		collectString();
 		collectMultiLineComment();
+		trackCommentEndedFormula();
 
 		if (token != null) {
 			if (debugOutput && !(token instanceof TWhiteSpace)
@@ -77,6 +119,25 @@ public class EventBLexer extends Lexer {
 				System.out.print(token.getClass().getSimpleName() + "('"
 						+ token.getText() + "') ");
 			}
+		}
+	}
+
+	/*
+	 * Forget the comment that ended the last formula as soon as a token
+	 * follows that may legitimately come after a formula (a label, a keyword).
+	 * Identifiers and the like keep it: after a formula they can only be the
+	 * continuation of a formula that was cut off by the comment.
+	 */
+	private void trackCommentEndedFormula() {
+		if (token == null || token == lastFormula || commentEndedFormulaLine < 0) {
+			return;
+		}
+		if (!(token instanceof TWhiteSpace || token instanceof TCommentStart
+				|| token instanceof TComment || token instanceof TCommentEnd
+				|| token instanceof TMultiCommentStart
+				|| token instanceof TIdentifierLiteral
+				|| token instanceof TComma || token instanceof TEqual)) {
+			commentEndedFormulaLine = -1;
 		}
 	}
 
@@ -181,6 +242,11 @@ public class EventBLexer extends Lexer {
 	}
 
 	private void endStringToken() throws LexerException {
+		// remember if the formula is ended by a comment (see getCommentHint())
+		commentEndedFormulaLine = token instanceof TCommentStart
+				|| token instanceof TMultiCommentStart ? token.getLine() : -1;
+		lastFormula = string;
+
 		try {
 			/*
 			 * Push back current token. We are going to insert our own string

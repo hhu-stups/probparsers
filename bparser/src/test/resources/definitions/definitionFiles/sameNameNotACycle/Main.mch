@@ -1,0 +1,5 @@
+MACHINE Main
+DEFINITIONS "defs.def"
+ASSERTIONS
+  TOP + X + SUBDEF = 6
+END

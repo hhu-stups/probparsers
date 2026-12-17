@@ -1,0 +1,5 @@
+MACHINE Sub
+DEFINITIONS "Defs.def"
+CONSTANTS sub_max
+PROPERTIES sub_max = MAXV
+END

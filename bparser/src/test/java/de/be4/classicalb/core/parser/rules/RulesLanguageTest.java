@@ -8,6 +8,8 @@ import org.junit.Test;
 
 import util.Helpers;
 
+import java.util.Arrays;
+
 import static de.be4.classicalb.core.parser.rules.RulesUtil.getFileAsPrologTerm;
 import static de.be4.classicalb.core.parser.rules.RulesUtil.getRulesProjectAsPrologTerm;
 import static org.junit.Assert.assertEquals;
@@ -298,28 +300,35 @@ public class RulesLanguageTest {
 
 	@Test
 	public void testGetCounterexamples() throws BCompoundException {
-		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == GET_RULE_COUNTEREXAMPLES(rule1,2) = {} OPERATIONS RULE rule1 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == GET_RULE_COUNTEREXAMPLES(rule1,2) = {} OPERATIONS RULE rule1 ERROR_TYPES 2 BODY RULE_FAIL ERROR_TYPE 1 COUNTEREXAMPLE \"one\" END; RULE_FAIL ERROR_TYPE 2 COUNTEREXAMPLE \"two\" END END END";
 		final String result = getRulesProjectAsPrologTerm(testMachine);
-		assertTrue(result.contains("equal(none,function(none,lambda(none,[identifier(none,'$x')],member(none,identifier(none,'$x'),interval(none,integer(none,1),integer(none,1))),image(none,identifier(none,rule1_Counterexamples),set_extension(none,[identifier(none,'$x')]))),[integer(none,2)]),empty_set(none))"));
+		assertTrue(result.contains("equal(none,image(none,identifier(none,rule1_Counterexamples),set_extension(none,[integer(none,2)])),empty_set(none))"));
+	}
+
+	@Test
+	public void testGetCounterexamplesNonLiteral() {
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == GET_RULE_COUNTEREXAMPLES(rule1, 1+1) = {} OPERATIONS RULE rule1 ERROR_TYPES 2 BODY RULE_FAIL ERROR_TYPE 1 COUNTEREXAMPLE \"one\" END; RULE_FAIL ERROR_TYPE 2 COUNTEREXAMPLE \"two\" END END END";
+		final CheckException e = Helpers.assertThrowsCompound(CheckException.class, () -> getRulesProjectAsPrologTerm(testMachine));
+		assertEquals("The second argument of GET_RULE_COUNTEREXAMPLES must be an integer literal.", e.getMessage());
 	}
 
 	@Test
 	public void testSucceededRuleErrorType() throws BCompoundException {
-		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == SUCCEEDED_RULE_ERROR_TYPE(rule1, 2) OPERATIONS RULE rule1 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == SUCCEEDED_RULE_ERROR_TYPE(rule1, 2) OPERATIONS RULE rule1 ERROR_TYPES 2 BODY RULE_FAIL ERROR_TYPE 1 COUNTEREXAMPLE \"one\" END; RULE_FAIL ERROR_TYPE 2 COUNTEREXAMPLE \"two\" END END END";
 		final String result = getRulesProjectAsPrologTerm(testMachine);
-		assertTrue(result.contains("equal(none,function(none,lambda(none,[identifier(none,'$x')],member(none,identifier(none,'$x'),interval(none,integer(none,1),integer(none,1))),image(none,identifier(none,rule1_Counterexamples),set_extension(none,[identifier(none,'$x')]))),[integer(none,2)]),empty_set(none))"));
+		assertTrue(result.contains("conjunct(none,[member(none,identifier(none,rule1),set_extension(none,[string(none,'SUCCESS'),string(none,'FAIL')])),equal(none,image(none,identifier(none,rule1_Counterexamples),set_extension(none,[integer(none,2)])),empty_set(none))])"));
 	}
 
 	@Test
 	public void testFailedRuleErrorType() throws BCompoundException {
-		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE_ERROR_TYPE(rule1, 2) OPERATIONS RULE rule1 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE_ERROR_TYPE(rule1, 2) OPERATIONS RULE rule1 ERROR_TYPES 2 BODY RULE_FAIL ERROR_TYPE 1 COUNTEREXAMPLE \"one\" END; RULE_FAIL ERROR_TYPE 2 COUNTEREXAMPLE \"two\" END END END";
 		final String result = getRulesProjectAsPrologTerm(testMachine);
-		assertTrue(result.contains("not_equal(none,function(none,lambda(none,[identifier(none,'$x')],member(none,identifier(none,'$x'),interval(none,integer(none,1),integer(none,1))),image(none,identifier(none,rule1_Counterexamples),set_extension(none,[identifier(none,'$x')]))),[integer(none,2)]),empty_set(none))"));
+		assertTrue(result.contains("not_equal(none,image(none,identifier(none,rule1_Counterexamples),set_extension(none,[integer(none,2)])),empty_set(none))"));
 	}
 
 	@Test
 	public void testVarSubstitution() throws BCompoundException {
-		final String testMachine = "RULES_MACHINE Test INITIALISATION VAR a,b IN a := 1; b:=1 END END";
+		final String testMachine = "RULES_MACHINE Test OPERATIONS COMPUTATION c BODY VAR a,b IN a := 1; b:=1 END END END";
 		final String result = getRulesProjectAsPrologTerm(testMachine);
 	}
 
@@ -373,4 +382,150 @@ public class RulesLanguageTest {
 		String result = getRulesProjectAsPrologTerm(testMachine);
 	}
 
+	@Test
+	public void testRuleListOperators() throws BCompoundException {
+		String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE(rule1, rule2) & SUCCEEDED_RULE(rule1, rule2) & NOT_CHECKED_RULE(rule1, rule2) & DISABLED_RULE(rule1, rule2)\n"
+				+ "OPERATIONS RULE rule1 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END; RULE rule2 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		for (String status : Arrays.asList("FAIL", "SUCCESS", "NOT_CHECKED", "DISABLED")) {
+			assertTrue(result.contains("equal(none,identifier(none,rule1),string(none,'" + status + "'))"));
+			assertTrue(result.contains("equal(none,identifier(none,rule2),string(none,'" + status + "'))"));
+		}
+	}
+
+	@Test
+	public void testDependencyGuardsAreSorted() throws BCompoundException {
+		final String testMachine = "RULES_MACHINE Test OPERATIONS RULE c BODY RULE_FAIL COUNTEREXAMPLE \"x\" END END; RULE a BODY RULE_FAIL COUNTEREXAMPLE \"x\" END END; RULE b BODY RULE_FAIL COUNTEREXAMPLE \"x\" END END; RULE d DEPENDS_ON_RULE c, a, b BODY RULE_FAIL COUNTEREXAMPLE \"x\" END END END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		assertTrue(result.contains("select(none,conjunct(none,[equal(none,identifier(none,d),string(none,'NOT_CHECKED')),equal(none,identifier(none,a),string(none,'SUCCESS')),equal(none,identifier(none,b),string(none,'SUCCESS')),equal(none,identifier(none,c),string(none,'SUCCESS'))])"));
+	}
+
+	@Test
+	public void testPromotesOperationsInDeclarationOrder() throws BCompoundException {
+		String testMachine = "RULES_MACHINE Test OPERATIONS\n"
+				+ "COMPUTATION c2 BODY skip END;\n"
+				+ "RULE r1 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END;\n"
+				+ "COMPUTATION c1 BODY skip END;\n"
+				+ "RULE r0 BODY RULE_FAIL COUNTEREXAMPLE \"never\" END END\n"
+				+ "END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		assertTrue(result.contains("promotes(none,[identifier(none,c2),identifier(none,r1),identifier(none,c1),identifier(none,r0)])"));
+	}
+
+	@Test
+	public void testRuleReplacement() throws Exception {
+		String testMachine = "RULES_MACHINE Test DEFINITIONS X == SUCCEEDED_RULE_ERROR_TYPE(r1,1) OPERATIONS\n"
+				+ "RULE r1 BODY RULE_FAIL COUNTEREXAMPLE \"old\" END END;\n"
+				+ "RULE r2 REPLACES r1 BODY RULE_FAIL COUNTEREXAMPLE \"new\" END END\n"
+				+ "END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		// the promoted operation r1 must exist and must be implemented by the replacing rule
+		assertTrue(result.contains("promotes(none,[identifier(none,r1)])"));
+		assertTrue(result.contains("operation(none,identifier(none,r1),[],[]"));
+		assertTrue(result.contains("string(none,new)"));
+		assertFalse(result.contains("string(none,old)"));
+		assertTrue(result.contains("identifier(none,r1_Counterexamples)"));
+		assertFalse(result.contains("identifier(none,r2"));
+	}
+
+	@Test
+	public void testTransitiveRuleReplacement() throws Exception {
+		String testMachine = "RULES_MACHINE Test OPERATIONS\n"
+				+ "RULE r1 BODY RULE_FAIL COUNTEREXAMPLE \"very_old\" END END;\n"
+				+ "RULE r2 REPLACES r1 BODY RULE_FAIL COUNTEREXAMPLE \"old\" END END;\n"
+				+ "RULE r3 REPLACES r2 BODY RULE_FAIL COUNTEREXAMPLE \"new\" END END\n"
+				+ "END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		// the promoted operation r1 must exist and must be implemented by rule r3
+		assertTrue(result.contains("promotes(none,[identifier(none,r1)])"));
+		assertTrue(result.contains("operation(none,identifier(none,r1),[],[]"));
+		assertTrue(result.contains("string(none,new)"));
+		assertFalse(result.contains("string(none,old)"));
+		assertFalse(result.contains("string(none,very_old)"));
+		assertTrue(result.contains("identifier(none,r1_Counterexamples)"));
+		assertFalse(result.contains("identifier(none,r2)"));
+		assertFalse(result.contains("identifier(none,r3)"));
+	}
+
+	@Test
+	public void testTransitiveRuleReplacementWithUnchecked() throws Exception {
+		String testMachine = "RULES_MACHINE Test OPERATIONS\n"
+				+ "RULE r1 BODY RULE_FAIL COUNTEREXAMPLE \"very_old\" END END;\n"
+				+ "RULE r2 REPLACES r1 BODY RULE_FAIL COUNTEREXAMPLE \"old\" END END;\n"
+				+ "RULE r3 REPLACES r2 BODY RULE_FORALL x WHERE x : 1..3 EXPECT x > 0 ON_SUCCESS \"ok\" UNCHECKED \"none\" COUNTEREXAMPLE \"new\" END END\n"
+				+ "END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		// all result variables of r3 are the ones of r1
+		assertTrue(result.contains("identifier(none,r1_Unchecked)"));
+		assertTrue(result.contains("identifier(none,r1_Successful)"));
+		assertTrue(result.contains("string(none,ok)"));
+		assertTrue(result.contains("string(none,none)"));
+		assertFalse(result.contains("identifier(none,r2)"));
+		assertFalse(result.contains("identifier(none,r3)"));
+	}
+
+	@Test
+	public void testTransitiveComputationReplacement() throws Exception {
+		String testMachine = "RULES_MACHINE Test OPERATIONS\n"
+				+ "COMPUTATION c1 BODY DEFINE v VALUE {1} END END;\n"
+				+ "COMPUTATION c2 REPLACES c1 BODY DEFINE v VALUE {2} END END;\n"
+				+ "COMPUTATION c3 REPLACES c2 BODY DEFINE v VALUE {3} END END\n"
+				+ "END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		assertTrue(result.contains("promotes(none,[identifier(none,c1)])"));
+		assertTrue(result.contains("operation(none,identifier(none,c1),[],[]"));
+		assertTrue(result.contains("set_extension(none,[integer(none,3)])"));
+		assertFalse(result.contains("set_extension(none,[integer(none,2)])"));
+		assertFalse(result.contains("set_extension(none,[integer(none,1)])"));
+		assertFalse(result.contains("identifier(none,c2)"));
+		assertFalse(result.contains("identifier(none,c3)"));
+	}
+
+	@Test
+	public void testDependencyOnReplacingRule() throws Exception {
+		String testMachine = "RULES_MACHINE Test OPERATIONS\n"
+				+ "RULE r1 BODY RULE_FAIL COUNTEREXAMPLE \"old\" END END;\n"
+				+ "RULE r2 REPLACES r1 BODY RULE_FAIL COUNTEREXAMPLE \"new\" END END;\n"
+				+ "COMPUTATION c DEPENDS_ON_RULE r2 BODY skip END\n"
+				+ "END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		// the guard of c refers to the status variable r1, which r2 has taken over
+		assertTrue(result.contains("equal(none,identifier(none,r1),string(none,'SUCCESS'))"));
+		assertFalse(result.contains("identifier(none,r2)"));
+	}
+
+	@Test
+	public void testOperatorsOnReplacedAndReplacingRules() throws Exception {
+		String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE(r2) & FAILED_RULE_ALL_ERROR_TYPES(r1) OPERATIONS\n"
+				+ "RULE r1 BODY RULE_FAIL COUNTEREXAMPLE \"old\" END END;\n"
+				+ "RULE r2 REPLACES r1 ERROR_TYPES 2 BODY RULE_FAIL ERROR_TYPE 1 COUNTEREXAMPLE \"one\" END; RULE_FAIL ERROR_TYPE 2 COUNTEREXAMPLE \"two\" END END\n"
+				+ "END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		assertTrue(result.contains("equal(none,identifier(none,r1),string(none,'FAIL'))"));
+		// the error types of the replacing rule are used
+		assertTrue(result.contains("equal(none,domain(none,identifier(none,r1_Counterexamples)),interval(none,integer(none,1),integer(none,2)))"));
+		assertFalse(result.contains("identifier(none,r2)"));
+	}
+
+	@Test
+	public void testErrorTypesOfLastRuleInReplacementChain() throws Exception {
+		// r1 and r2 have one error type, the executed rule r3 has two
+		String testMachine = "RULES_MACHINE Test DEFINITIONS GOAL == FAILED_RULE_ALL_ERROR_TYPES(r1) & FAILED_RULE_ERROR_TYPE(r2, 2) OPERATIONS\n"
+				+ "RULE r1 BODY RULE_FAIL COUNTEREXAMPLE \"a\" END END;\n"
+				+ "RULE r2 REPLACES r1 BODY RULE_FAIL COUNTEREXAMPLE \"b\" END END;\n"
+				+ "RULE r3 REPLACES r2 ERROR_TYPES 2 BODY RULE_FAIL ERROR_TYPE 1 COUNTEREXAMPLE \"c\" END; RULE_FAIL ERROR_TYPE 2 COUNTEREXAMPLE \"d\" END END\n"
+				+ "END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		assertTrue(result.contains("equal(none,domain(none,identifier(none,r1_Counterexamples)),interval(none,integer(none,1),integer(none,2)))"));
+		assertTrue(result.contains("not_equal(none,image(none,identifier(none,r1_Counterexamples),set_extension(none,[integer(none,2)])),empty_set(none))"));
+	}
+
+	@Test
+	public void testRuleForallComputesAllTuplesFirst() throws BCompoundException {
+		// for an unbounded WHERE, a single comprehension {x | WHERE & not(EXPECT)} leads to a well-definedness error for card(foo_Counterexamples)
+		final String testMachine = "RULES_MACHINE Test OPERATIONS RULE foo BODY RULE_FORALL x WHERE 1=1 EXPECT x = \"foo\" COUNTEREXAMPLE x END END END";
+		final String result = getRulesProjectAsPrologTerm(testMachine);
+		assertTrue(result.contains("assign(none,[identifier(none,'$AllTuple')],[comprehension_set(none,[identifier(none,x)],equal(none,integer(none,1),integer(none,1)))])"));
+		assertTrue(result.contains("member(none,identifier(none,x),identifier(none,'$AllTuple')),negation(none,equal(none,identifier(none,x),string(none,foo)))"));
+	}
 }

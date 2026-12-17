@@ -1,0 +1,3 @@
+DEFINITIONS
+  "Common.def";
+  A_VAL == A_BASE + 1
